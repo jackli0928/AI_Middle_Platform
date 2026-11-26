@@ -123,11 +123,27 @@ internal static class AutomationTests
             && !QuoteInquiryParser.IsCompleteInquiry("to LHR，2件150KG"),
             "完整询价可直达报价，轨迹指令与缺项询价仍走原分流");
         var shorthandStep = QuoteDialogue.Apply(new QuoteDialogueState(), shorthand, new Dictionary<string, object>());
-        check(shorthandStep.Ready && shorthandStep.Calls.Count == 2
-            && shorthandStep.Calls[0]["origin"].Equals("SZX") && shorthandStep.Calls[1]["origin"].Equals("CAN")
+        check(shorthandStep.Ready && shorthandStep.Calls.Count == 1
+            && shorthandStep.Calls[0]["origin"].Equals("SZX,CAN")
             && Math.Abs((double)shorthandStep.Calls[0]["volume"] - 2.496) < 0.000001
             && !shorthandStep.Calls[0].ContainsKey("delivery_time") && !shorthandStep.Calls[0].ContainsKey("cargo_type"),
-            "完整简写询价按两个可用起运地分别查价，不猜测货好日期和货型");
+            "完整简写询价将两个起运地合并到一次调用，不猜测货好日期和货型");
+        var airportListStep = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "1 Pallet(s), 150cm × 140cm × 90cm, 445 KG 1.89CBM SZX,CAN to LHR", new Dictionary<string, object>());
+        check(airportListStep.Ready && airportListStep.Calls.Count == 1
+            && airportListStep.Calls[0]["origin"].Equals("SZX,CAN")
+            && airportListStep.Calls[0]["destination"].Equals("LHR"),
+            "逗号分隔的机场列表不会被靠近目的地的单机场覆盖");
+        using var diagnosticPayload = JsonDocument.Parse("""
+            {"status":"quoted","customerReply":"空运报价｜CAN → LHR","quotes":[
+              {"line":"SZX-PEK-LHR"},{"line":"CAN-LHR"},{"line":"CAN-HAN-LHR"}]}
+            """);
+        var diagnostic = QuoteMcpDiagnostics.From(diagnosticPayload.RootElement);
+        check(diagnostic.RawQuotes == 3 && diagnostic.ReturnedOrigins == "SZX:1,CAN:2"
+            && diagnostic.DisplayedOrigins == "CAN",
+            "报价审计可区分 API 返回 SZX 与最终未展示 SZX");
+        check(englishStep.Calls.Count == 1 && !englishStep.Calls[0].ContainsKey("origin"),
+            "客户未指定起运地时只调用一次且不猜测起运地");
         var firstTurn = QuoteDialogue.Apply(new QuoteDialogueState(), "目的地 LAX，2件80kg", new Dictionary<string, object>());
         check(!firstTurn.Ready && firstTurn.Question!.Contains("总体积") && firstTurn.State.CustomerMessages.Count == 1,
             "缺体积时只追问缺项并保留本票原文");

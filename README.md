@@ -87,6 +87,8 @@ BootstrapAdmin__Password=你的管理员初始密码
 
 试点使用 `D:/WorkBuddy_Mcp/server.mjs` 时，在 `appsettings.Local.json` 的 `QuoteMcp` 节点设置 `Transport` 为 `stdio`、`ScriptPath` 为实际绝对路径、`ToolName` 为 `get_air_quote`，并通过 `QuoteMcp__Token` 环境变量提供报价接口的 plKey。部署服务账号需能执行 Node.js 并读取脚本。本地的 WorkBuddy 连接器使用同一 stdio 服务。正式部署时可以将 MCP 服务改为远程地址，设置 `Transport` 为 `http`、`Url` 为 MCP 接口 URL，其余机器人和报价流程无需改动。`QuoteMcp` 未配置时后台不会领取报价任务。
 
+报价条件齐全时每票只调用一次 MCP；未指定起运地时不传 `origin`，明确指定多个机场时以逗号分隔的机场代码传入同一个 `origin`。MCP 按 API 返回航程分组展示。报价任务审计记录请求起运地、API 原始报价条数、返回起运地及最终展示起运地，以区分字段识别、API 返回和展示筛选问题；不记录密钥或完整接口响应。
+
 选用模型时，模型只提取本次询价中的已明确字段；不选模型时，规则提取明确格式的目的地、件数、总毛重和总体积。缺少这些字段时，机器人要求发送一条完整询价。条件齐全时调用 `get_air_quote`，传入原文 `all_content`；只有工具返回 `quoted` 的 `customerReply` 或 `no_quotes` 才回复。其他结果记为失败，不发送价格。当前试点按每条消息建立独立询价任务，补充信息需在下一条消息中发送完整询价。生产切换前需按实际 MCP 认证、网络和并发容量联调，并使用单独的 Bot ID 验证。
 
 ## 轨迹监测

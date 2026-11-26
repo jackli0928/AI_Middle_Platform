@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 
 namespace AiBot.Infrastructure;
@@ -18,6 +19,28 @@ public sealed class QuoteMcpUpstreamException(string status, bool transient) : E
     public bool Transient { get; } = transient;
 }
 
+public sealed record QuoteMcpDiagnostics(string Status, int RawQuotes, string ReturnedOrigins, string DisplayedOrigins)
+{
+    public static QuoteMcpDiagnostics From(JsonElement data)
+    {
+        var status = data.TryGetProperty("status", out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : "unknown";
+        var quotes = data.TryGetProperty("quotes", out var rows) && rows.ValueKind == JsonValueKind.Array ? rows : default;
+        var origins = quotes.ValueKind == JsonValueKind.Array
+            ? quotes.EnumerateArray().Select(row => row.ValueKind == JsonValueKind.Object
+                && row.TryGetProperty("line", out var line) && line.ValueKind == JsonValueKind.String
+                    ? Regex.Match(line.GetString()!, @"^\s*([A-Za-z]{3})(?=\s*(?:-|→))").Groups[1].Value.ToUpperInvariant() : "")
+                .Where(code => code.Length > 0).GroupBy(code => code)
+                .Select(group => $"{group.Key}:{group.Count()}") : [];
+        var reply = data.TryGetProperty("customerReply", out var text) && text.ValueKind == JsonValueKind.String
+            ? text.GetString() ?? "" : "";
+        var displayed = Regex.Matches(reply, @"空运报价｜([A-Z]{3})\s*→")
+            .Select(match => match.Groups[1].Value).Distinct(StringComparer.Ordinal);
+        return new(status, quotes.ValueKind == JsonValueKind.Array ? quotes.GetArrayLength() : 0,
+            string.Join(',', origins), string.Join(',', displayed));
+    }
+}
+
 public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration)
 {
     public bool Configured => !string.IsNullOrWhiteSpace(configuration["QuoteMcp:ToolName"])
@@ -25,7 +48,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             || configuration["QuoteMcp:Transport"] != "stdio" && Uri.TryCreate(configuration["QuoteMcp:Url"], UriKind.Absolute, out var url)
                 && url.Scheme is "https" or "http");
 
-    public async Task<string> QuoteAsync(JsonElement arguments, CancellationToken ct)
+    public async Task<string> QuoteAsync(JsonElement arguments, CancellationToken ct, Action<QuoteMcpDiagnostics>? diagnostics = null)
     {
         if (!Configured) throw new InvalidOperationException("报价 MCP 尚未配置。");
         var url = configuration["QuoteMcp:Url"]!;
@@ -62,7 +85,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         {
             for (var attempt = 0; ; attempt++)
             {
-                try { return await QuoteStdioAsync(tool, arguments, deadline.Token); }
+                try { return await QuoteStdioAsync(tool, arguments, deadline.Token, diagnostics); }
                 catch (QuoteMcpUpstreamException ex) when (ex.Transient && attempt == 0 && !deadline.IsCancellationRequested)
                 { await Task.Delay(TimeSpan.FromMilliseconds(500), deadline.Token); }
             }
@@ -83,11 +106,15 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         ThrowIfToolError(payload);
         if (payload.TryGetProperty("structuredContent", out var noQuote) && noQuote.ValueKind == JsonValueKind.Object
             && noQuote.TryGetProperty("status", out var emptyStatus) && emptyStatus.GetString() == "no_quotes")
+        { diagnostics?.Invoke(QuoteMcpDiagnostics.From(noQuote));
             return "当前条件下暂无运价";
+        }
         if (payload.TryGetProperty("structuredContent", out var structured) && structured.ValueKind == JsonValueKind.Object
             && structured.TryGetProperty("status", out var quoteStatus) && quoteStatus.GetString() == "quoted"
             && structured.TryGetProperty("customerReply", out var reply) && reply.ValueKind == JsonValueKind.String)
+        { diagnostics?.Invoke(QuoteMcpDiagnostics.From(structured));
             return ValidateReply(reply.GetString());
+        }
         if (payload.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
         {
             var raw = content.EnumerateArray().Where(x => x.TryGetProperty("type", out var type) && type.GetString() == "text")
@@ -97,15 +124,19 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
                 using var parsed = JsonDocument.Parse(raw);
                 if (parsed.RootElement.TryGetProperty("status", out var quotedStatus) && quotedStatus.GetString() == "quoted"
                     && parsed.RootElement.TryGetProperty("customerReply", out var text) && text.ValueKind == JsonValueKind.String)
+                { diagnostics?.Invoke(QuoteMcpDiagnostics.From(parsed.RootElement));
                     return ValidateReply(text.GetString());
+                }
                 if (parsed.RootElement.TryGetProperty("status", out var status) && status.GetString() == "no_quotes")
+                { diagnostics?.Invoke(QuoteMcpDiagnostics.From(parsed.RootElement));
                     return "当前条件下暂无运价";
+                }
             }
         }
         throw new InvalidOperationException("报价工具未返回 customerReply。");
     }
 
-    private async Task<string> QuoteStdioAsync(string tool, JsonElement arguments, CancellationToken ct)
+    private async Task<string> QuoteStdioAsync(string tool, JsonElement arguments, CancellationToken ct, Action<QuoteMcpDiagnostics>? diagnostics)
     {
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
@@ -131,6 +162,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             var raw = payload.GetProperty("content")[0].GetProperty("text").GetString()!;
             using var quote = JsonDocument.Parse(raw);
             var data = quote.RootElement;
+            diagnostics?.Invoke(QuoteMcpDiagnostics.From(data));
             if (data.GetProperty("status").GetString() == "no_quotes") return "当前条件下暂无运价";
             if (data.GetProperty("status").GetString() != "quoted") throw new InvalidOperationException("报价 MCP 未返回有效报价。");
             return ValidateReply(data.GetProperty("customerReply").GetString());

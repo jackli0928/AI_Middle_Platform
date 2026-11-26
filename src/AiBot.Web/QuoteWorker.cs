@@ -137,7 +137,17 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 foreach (var call in step.Calls)
                 {
                     using var arguments = JsonSerializer.SerializeToDocument(call);
-                    try { results.Add(await mcp.QuoteAsync(arguments.RootElement, ct)); completedRoutes++; }
+                    try
+                    {
+                        QuoteMcpDiagnostics? diagnostic = null;
+                        results.Add(await mcp.QuoteAsync(arguments.RootElement, ct, value => diagnostic = value));
+                        completedRoutes++;
+                        if (diagnostic is not null)
+                        {
+                            var requested = call.TryGetValue("origin", out var origin) ? origin.ToString() : "未指定";
+                            extractionNotes.Add($"MCP 状态：{diagnostic.Status}；请求起运地：{requested}；原始报价：{diagnostic.RawQuotes}；返回起运地：{diagnostic.ReturnedOrigins}；展示起运地：{diagnostic.DisplayedOrigins}");
+                        }
+                    }
                     catch (QuoteMcpInputException ex)
                     {
                         var labels = ex.MissingFields.Select(x => x switch

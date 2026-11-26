@@ -241,15 +241,17 @@ internal static class PostgresTests
                         join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
                         where incoming.MessageId == "group-quote-model-fallback" && reply.Status == "accepted"
                         select reply.Id).AnyAsync());
-                    check(socket.Commands.Count(x => x == "aibot_send_msg") == beforeTwoRoutes + 1
-                        && quoteStub.Arguments.Count(x => x.GetProperty("all_content").GetString() == shorthand) == 2
+                    check(socket.Commands.Count(x => x == "aibot_send_msg") == beforeTwoRoutes
+                        && quoteStub.Arguments.Count(x => x.GetProperty("all_content").GetString() == shorthand) == 1
+                        && quoteStub.Arguments.Any(x => x.GetProperty("all_content").GetString() == shorthand
+                            && x.GetProperty("origin").GetString() == "SZX,CAN")
                         && quoteStub.Arguments.Any(x => x.GetProperty("destination").GetString() == "HYD"
                             && Math.Abs(x.GetProperty("volume").GetDouble() - 2.496) < 0.000001)
                         && await (from reply in db.AutoReplies.AsNoTracking()
                             join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
                             where incoming.MessageId == "group-quote-model-fallback" && reply.Attempts.Contains("模型生成未完成")
                             select reply.Id).AnyAsync(),
-                        "模型响应不可用时记录原因，明确的英文简写仍可经两个起运地查价");
+                        "模型响应不可用时记录原因，两个起运地通过一次 MCP 调用查价");
                     fakeAi.Generate = _ => "{\"fields\":{\"destination\":{\"value\":\"LAX\",\"evidence\":\"洛杉矶\"}}}";
                     socket.Publish(InboxTests.Frame("group-quote-model-extract", "group", content: "发洛杉矶，2件80kg，0.3方"));
                     await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()

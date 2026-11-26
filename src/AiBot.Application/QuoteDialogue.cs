@@ -25,7 +25,8 @@ public static class QuoteDialogue
     private static readonly HashSet<string> NumericFields = ["piece", "gross_weight", "volume"];
     private static readonly Regex NewTicket = new(@"新询价|另一票|另外一票|重新询价|新的一票", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Dimensions = new(@"尺寸|规格|长\s*\d.{0,20}宽\s*\d|\d\s*[x×*]\s*\d", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex TwoOrigins = new(@"深圳\s*[/／或和、]\s*广州|广州\s*[/／或和、]\s*深圳|SZX\s*[/／或和、]\s*CAN|CAN\s*[/／或和、]\s*SZX", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex TwoOrigins = new(@"深圳\s*[/／,，或和、]\s*广州|广州\s*[/／,，或和、]\s*深圳|SZX\s*[/／,，或和、]\s*CAN|CAN\s*[/／,，或和、]\s*SZX", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex AirportOriginList = new(@"(?<![A-Za-z])(?<list>[A-Za-z]{3}(?:\s*[,，/／、]\s*[A-Za-z]{3}){1,4})\s+to\s+[A-Za-z]{3}(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex PieceEvidence = new(@"件|箱|托|(?<![A-Za-z])(?:PCS|CTNS|PLTS?|PALLETS?|PIECES?|CARTONS?)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex WeightEvidence = new(@"KGS?|公斤|千克", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex VolumeEvidence = new(@"CBM|M3|M³|立方|方", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -93,9 +94,15 @@ public static class QuoteDialogue
             state.Fields.Remove("origin");
             state.OriginNeedsConfirmation = true;
         }
-        if (route.Origin is not null) patch["origin"] = route.Origin;
+        if (route.Origin is not null && !(patch.TryGetValue("origin", out var modelOrigin)
+            && modelOrigin is string { } modelOrigins && modelOrigins.Contains(',')))
+            patch["origin"] = route.Origin;
         if (route.Destination is not null) patch["destination"] = route.Destination;
-        if (TwoOrigins.IsMatch(message)) patch["origin"] = "SZX,CAN";
+        var airportList = AirportOriginList.Matches(message);
+        if (airportList.Count == 1)
+            patch["origin"] = string.Join(',', Regex.Split(airportList[0].Groups["list"].Value, @"\s*[,，/／、]\s*")
+                .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal));
+        else if (TwoOrigins.IsMatch(message)) patch["origin"] = "SZX,CAN";
         else if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
         else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
         if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*托", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
@@ -141,22 +148,14 @@ public static class QuoteDialogue
             return Question(state, string.Join("、", missing.Append(dimensionClarification)
                 .Append(state.OriginNeedsConfirmation ? "起运地机场三字码" : null).Where(x => x is not null)));
 
-        var origins = state.Fields.TryGetValue("origin", out var origin) ? origin.Split(',', StringSplitOptions.RemoveEmptyEntries) : [""];
-        var calls = new List<Dictionary<string, object>>();
-        foreach (var airport in origins)
+        var args = new Dictionary<string, object>();
+        foreach (var (name, value) in state.Fields)
         {
-            var args = new Dictionary<string, object>();
-            foreach (var (name, value) in state.Fields)
-            {
-                if (name == "origin") continue;
-                args[name] = name == "piece" ? int.Parse(value, CultureInfo.InvariantCulture)
-                    : name is "gross_weight" or "volume" ? double.Parse(value, CultureInfo.InvariantCulture) : value;
-            }
-            if (airport.Length > 0) args["origin"] = airport;
-            args["all_content"] = string.Join("\n", state.CustomerMessages);
-            calls.Add(args);
+            args[name] = name == "piece" ? int.Parse(value, CultureInfo.InvariantCulture)
+                : name is "gross_weight" or "volume" ? double.Parse(value, CultureInfo.InvariantCulture) : value;
         }
-        return new(state, null, calls);
+        args["all_content"] = string.Join("\n", state.CustomerMessages);
+        return new(state, null, [args]);
     }
 
     private static QuoteDialogueStep Question(QuoteDialogueState state, string missing) =>
