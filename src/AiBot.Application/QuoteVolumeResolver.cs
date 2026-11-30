@@ -12,8 +12,8 @@ public static class QuoteVolumeResolver
     private static readonly Regex Triples = new(@"(?<![\d.])(?<l>\d+(?:\.\d+)?)\s*[x×*]\s*(?<w>\d+(?:\.\d+)?)\s*[x×*]\s*(?<h>\d+(?:\.\d+)?)\s*(?<unit>毫米|厘米|mm|cm|米|m)?(?![A-Za-z])", Options);
     private static readonly Regex TriplesWithUnits = new(@"(?<![\d.])(?<l>\d+(?:\.\d+)?)\s*(?<lu>毫米|厘米|mm|cm|米|m)\s*[x×*]\s*(?<w>\d+(?:\.\d+)?)\s*(?<wu>毫米|厘米|mm|cm|米|m)\s*[x×*]\s*(?<h>\d+(?:\.\d+)?)\s*(?<hu>毫米|厘米|mm|cm|米|m)(?![A-Za-z])", Options);
     private static readonly Regex Labelled = new(@"长\s*(?<l>\d+(?:\.\d+)?)\s*(?<lu>毫米|厘米|mm|cm|米|m)?\s*[,，]?\s*宽\s*(?<w>\d+(?:\.\d+)?)\s*(?<wu>毫米|厘米|mm|cm|米|m)?\s*[,，]?\s*高\s*(?<h>\d+(?:\.\d+)?)\s*(?<hu>毫米|厘米|mm|cm|米|m)?", Options);
-    private static readonly Regex Quantity = new(@"(?<![\d.])(?<n>\d{1,9})\s*(?:件|箱|托|PCS|CTNS|PLTS?|PALLETS?|PIECES?|CARTONS?)(?![A-Za-z])", Options);
-    private static readonly Regex TotalQuantity = new(@"(?:总件数|合计|总计|共)\s*[:：]?\s*(?<n>\d{1,9})\s*(?:件|箱|托|PCS|CTNS|PLTS)(?![A-Za-z])", Options);
+    private static readonly Regex Quantity = new(@"(?<![\d.])(?<n>\d{1,9})\s*" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", Options);
+    private static readonly Regex TotalQuantity = new(@"(?:总件数|合计|总计|共)\s*[:：]?\s*(?<n>\d{1,9})\s*" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", Options);
     private static readonly Regex PerPiece = new(@"每件|每箱|每托|单件|单箱|同尺寸|相同尺寸", Options);
 
     public static QuoteVolumeResolution Resolve(string content, int? extractedPieces, double? extractedVolume, bool trustedDeclaredVolume = false)

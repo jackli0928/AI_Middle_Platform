@@ -109,6 +109,64 @@ internal static class AutomationTests
         var shorthandFields = QuoteInquiryParser.Parse(shorthand);
         check((int)shorthandFields["piece"] == 2 && (double)shorthandFields["gross_weight"] == 589.19
             && (string)shorthandFields["destination"] == "HYD", "英文托盘、kgs 和飞往机场的简写可识别");
+        var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
+        var boxesStep = QuoteDialogue.Apply(new QuoteDialogueState(), boxesInquiry, new Dictionary<string, object>());
+        check(boxesStep.Ready && (int)boxesStep.Calls[0]["piece"] == 10
+            && boxesStep.Calls[0]["destination"].Equals("BUD")
+            && Math.Abs((double)boxesStep.Calls[0]["volume"] - 6.11) < 0.000001,
+            "10boxes 的完整英文询价通过件数与尺寸校验");
+        var ctnStep = QuoteDialogue.Apply(new QuoteDialogueState(), "FMO 97 CTN / 1260 KG / 10.49 CBM", new Dictionary<string, object>());
+        check(!ctnStep.Ready && ctnStep.State.Fields["piece"] == "97"
+            && ctnStep.Question!.Contains("目的地是否为 FMO") && !ctnStep.Question.Contains("总件数"),
+            "单数 CTN 可识别件数，机场方向不明仍需确认");
+        check((int)QuoteInquiryParser.Parse("3 drums 50kg 1cbm to LHR")["piece"] == 3
+            && (int)QuoteInquiryParser.Parse("4 PKG 50kg 1cbm to LHR")["piece"] == 4
+            && (int)QuoteInquiryParser.Parse("2袋50kg1cbm到LHR")["piece"] == 2,
+            "常见中英文货运件数单位共用同一识别规则");
+        var packageList = "TO IST 19 packages/489KG/3.46CBM 1:141\n"
+            + "65 X 55 X 18 cm – 4 pcs\n63 x 57 x 28 cm – 2 pcs\n50 x 58 x 30 cm – 1 pc\n"
+            + "57 x 48 x 51 cm – 1 pc\n39 x 36 x 10 cm – 4 pcs\n37 x 27 x 6 cm – 4 pcs\n"
+            + "120 x 80 x 64 cm – 1 pc\n114 x 72 x 127 cm – 2 pcs";
+        var packageStep = QuoteDialogue.Apply(new QuoteDialogueState(), packageList, new Dictionary<string, object>());
+        check(packageStep.Ready && (int)packageStep.Calls[0]["piece"] == 19
+            && (string)packageStep.Calls[0]["destination"] == "IST"
+            && Math.Abs((double)packageStep.Calls[0]["volume"] - 3.46) < 0.000001,
+            "首行 packages 总件数与后续 pc/pcs 尺寸明细一致时可报价");
+        var mismatchedPackages = QuoteDialogue.Apply(new QuoteDialogueState(), packageList.Replace("127 cm – 2 pcs", "127 cm – 1 pcs"), new Dictionary<string, object>());
+        check(!mismatchedPackages.Ready && mismatchedPackages.Question!.Contains("尺寸清单件数"),
+            "首行总件数与 pc/pcs 明细合计不符时仍要求确认");
+        var ambiguousUnits = QuoteDialogue.Apply(new QuoteDialogueState(), "125BX/1525KG/7.5CBM MAD 1:203 货12月3日好，请报价", new Dictionary<string, object>());
+        check(!ambiguousUnits.Ready && ambiguousUnits.Question!.Contains("125BX 中的单位")
+            && !ambiguousUnits.Question.Contains("目的地") && !ambiguousUnits.Question.Contains("总件数")
+            && ambiguousUnits.State.Fields["destination"] == "MAD",
+            "货物数据后的唯一机场码可识别，陌生件数缩写仍需确认");
+        var confirmedMad = QuoteDialogue.Apply(ambiguousUnits.State, "是MAD，125件", new Dictionary<string, object>());
+        check(confirmedMad.Ready && (string)confirmedMad.Calls[0]["destination"] == "MAD"
+            && (int)confirmedMad.Calls[0]["piece"] == 125,
+            "客户确认机场及件数后沿用本票重量体积并完成询价");
+        var anotherUnknown = QuoteDialogue.Apply(new QuoteDialogueState(), "8TOTES/200KG/1CBM LHR 请报价", new Dictionary<string, object>());
+        check(!anotherUnknown.Ready && anotherUnknown.Question!.Contains("8TOTES 中的单位")
+            && !anotherUnknown.Question.Contains("目的地") && anotherUnknown.State.Fields["destination"] == "LHR",
+            "陌生包装单位需追问，货物数据后的唯一机场码不重复追问");
+        var shortRoute = QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG MAD 货好时间 2号", new Dictionary<string, object>());
+        check(shortRoute.Ready && (string)shortRoute.Calls[0]["destination"] == "MAD"
+            && (int)shortRoute.Calls[0]["piece"] == 5,
+            "模型不可用时，货物数据后单一机场码的完整询价仍可报价");
+        var multipleAirports = QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG SZX MAD 请报价", new Dictionary<string, object>());
+        check(!multipleAirports.Ready && !multipleAirports.State.Fields.ContainsKey("destination")
+            && !QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG 从MAD发", new Dictionary<string, object>()).Ready,
+            "多机场码或明确起运地表述不猜测目的地");
+        check(!QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG DHL 请报价", new Dictionary<string, object>()).Ready,
+            "常见物流公司缩写不被当作目的地机场");
+        var explicitMad = "5CTN/0.3CBM/78KG 到MAD 麻烦帮看看CA量飞价格";
+        var explicitMadStep = QuoteDialogue.Apply(new QuoteDialogueState(), explicitMad, new Dictionary<string, object>());
+        check(explicitMadStep.Ready && (string)explicitMadStep.Calls[0]["destination"] == "MAD"
+            && (int)explicitMadStep.Calls[0]["piece"] == 5,
+            "明确写到 MAD 的完整询价直接进入报价");
+        var previousInquiry = QuoteDialogue.Apply(new QuoteDialogueState(), "目的地 BUD，10箱960kg6.11cbm", new Dictionary<string, object>());
+        check(QuoteDialogue.StartsNewTicket("125BX/1525KG/7.5CBM MAD 请报价", previousInquiry.State)
+            && QuoteDialogue.Apply(new QuoteDialogueState(), "125BX/1525KG/7.5CBM MAD 请报价", new Dictionary<string, object>()).Question!.Contains("125BX 中的单位"),
+            "新票含陌生单位时不继承上一票的件数和体积");
         var englishInquiry = "1 Pallet(s), 150cm × 140cm × 90cm, 445 KG  1.89CBM  to LHR";
         var englishStep = QuoteDialogue.Apply(new QuoteDialogueState(), englishInquiry, new Dictionary<string, object>());
         check(englishStep.Ready && (string)englishStep.Calls[0]["destination"] == "LHR"
@@ -185,6 +243,12 @@ internal static class AutomationTests
         var unsafeVolume = QuoteDialogue.ParseModelPatch("{\"fields\":{\"volume\":{\"value\":2.5,\"evidence\":\"120x100x106cm\"},\"piece\":{\"value\":2,\"evidence\":\"两托\"}}}", "两托，120x100x106cm");
         check(!unsafeVolume.ContainsKey("volume") && (int)unsafeVolume["piece"] == 2,
             "模型不能把尺寸当作客户申报体积，中文数量证据可提取件数");
+        var unfamiliarUnit = QuoteDialogue.ParseModelPatch("{\"fields\":{\"piece\":{\"value\":5,\"evidence\":\"5totes\",\"unit_kind\":\"box\"}}}", "5totes，50kg，1cbm");
+        check((int)unfamiliarUnit["piece"] == 5
+            && !QuoteDialogue.ParseModelPatch("{\"fields\":{\"piece\":{\"value\":50,\"evidence\":\"50kg\",\"unit_kind\":\"piece\"}}}", "50kg").ContainsKey("piece")
+            && !QuoteDialogue.ParseModelPatch("{\"fields\":{\"piece\":{\"value\":5,\"evidence\":\"5PSC\",\"unit_kind\":\"piece\"}}}", "5PSC").ContainsKey("piece")
+            && !QuoteDialogue.ParseModelPatch("{\"fields\":{\"piece\":{\"value\":6,\"evidence\":\"5totes\",\"unit_kind\":\"box\"}}}", "5totes").ContainsKey("piece"),
+            "模型可补充陌生包装单位，但拒绝重量、歧义缩写和与证据不符的数量");
         var cleared = QuoteDialogue.Apply(new QuoteDialogueState { Fields = new() { ["cargo_type"] = "带电", ["server_type"] = "直飞" } },
             "不带电，直飞转飞均可", new Dictionary<string, object> { ["cargo_type"] = "普货", ["server_type"] = "转飞" });
         check(!cleared.State.Fields.ContainsKey("cargo_type") && !cleared.State.Fields.ContainsKey("server_type"),
