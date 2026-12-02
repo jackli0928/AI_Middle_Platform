@@ -8,8 +8,9 @@
 </div>
 <section class="panel mail-panel">
     <div class="panel-heading"><h2>分拣待办</h2></div>
-    <form class="mail-toolbar" asp-action="Import" method="post" enctype="multipart/form-data">
-        <div class="field"><label for="mail-file">导入 .eml 邮件（最大 12 MB）</label><input id="mail-file" type="file" name="file" accept=".eml,message/rfc822" required /></div>
+    <form class="mail-toolbar" asp-action="Import" method="post" enctype="multipart/form-data" data-submit-lock>
+        <div class="field"><label for="mail-file">选择 .eml 邮件（支持多选）</label><input id="mail-file" type="file" name="file" accept=".eml,message/rfc822" required multiple aria-describedby="mail-file-limit" />
+            <small id="mail-file-limit">每批最多 @MailSorting.MaxBatchFiles 封，单封最多 @(MailSorting.MaxMailBytes / (1024 * 1024)) MB，总计最多 @(MailSorting.MaxBatchBytes / (1024 * 1024)) MB。</small></div>
         <button class="button primary" type="submit">导入并识别</button>
     </form>
     <form class="mail-toolbar" asp-action="Index" method="get">

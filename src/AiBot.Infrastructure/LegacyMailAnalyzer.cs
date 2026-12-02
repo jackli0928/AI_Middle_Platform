@@ -28,7 +28,8 @@ public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILo
             StandardOutputEncoding = Encoding.UTF8
         };
         foreach (var argument in new[] { "-I", "-B", "-X", "utf8", "-c", Parser, source, category ?? "",
-            rules?.Path ?? "", allowOllama ? configuration.OllamaModel : "", Math.Clamp(configuration.VolumeDivisor, 1, 1_000_000).ToString(System.Globalization.CultureInfo.InvariantCulture) })
+            rules?.Path ?? "", allowOllama ? configuration.OllamaModel : "", Math.Clamp(configuration.VolumeDivisor, 1, 1_000_000).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            BookingFormPriority.FormMarker, BookingFormPriority.NonFormMarker })
             start.ArgumentList.Add(argument);
 
         using var process = new Process { StartInfo = start };
@@ -55,6 +56,10 @@ public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILo
             return native with
             {
                 Category = result.Category,
+                BookingFormFields = result.BookingForms.SelectMany(form =>
+                    form.Fields.Keys.Concat(form.Conflicts).Distinct().Select(key => new MailField(key, key,
+                        form.Fields.TryGetValue(key, out var value) ? [new(value, form.Name, form.Evidence.GetValueOrDefault(key) ?? "")] : [],
+                        form.Conflicts.Contains(key), form.Conflicts.Contains(key) ? form.Evidence.GetValueOrDefault(key) : null))).ToArray(),
                 Fields = native.Fields.Select(field =>
                 {
                     var evidence = result.Evidence.GetValueOrDefault(field.Key) ?? "";
@@ -95,14 +100,19 @@ public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILo
     }
 
     private sealed record ParserResult(string Category, Dictionary<string, string> Fields,
-        Dictionary<string, string> Evidence, HashSet<string> Conflicts, string Engine);
+        Dictionary<string, string> Evidence, HashSet<string> Conflicts, string Engine, List<FormResult> BookingForms);
+
+    private sealed record FormResult(string Name, Dictionary<string, string> Fields,
+        Dictionary<string, string> Evidence, HashSet<string> Conflicts);
 
     private const string Parser = """
-        import json, struct, sys
+        import json, re, struct, sys
         from copy import deepcopy
+        from email import policy
+        from email.parser import BytesParser
         from pathlib import Path
 
-        root, fixed, rules, model, volume_divisor = sys.argv[1:]
+        root, fixed, rules, model, volume_divisor, form_marker, non_form_marker = sys.argv[1:]
         sys.path[:0] = [root, str(Path(root) / ".vendor")]
         from intake import MAX_MAIL, propose, read_mail
         from booking import fill_parties, fill_prices, fill_weights
@@ -126,7 +136,8 @@ public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILo
             return read_mail(data) if data is not None else None
 
         active_settings = read_frame(allow_empty=True)
-        mail = read_message()
+        raw = read_frame()
+        mail = read_mail(raw)
         related = []
         while (earlier := read_message()) is not None:
             related.append(earlier)
@@ -153,7 +164,34 @@ public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILo
                 if key not in fields and key not in conflicts:
                     fields[key] = value
                     evidence[key] = "流程默认值"
+        def direct_files(part):
+            if part.get_content_type() == "message/rfc822":
+                return
+            if part.is_multipart():
+                for child in part.iter_parts():
+                    yield from direct_files(child)
+            elif part.get_filename() or part.is_attachment():
+                yield (part.get_filename() or "附件", part.get_payload(decode=True) or b"")
+
+        originals = set(direct_files(BytesParser(policy=policy.default).parsebytes(raw)))
+        eligible = []
+        for attachment in mail["attachments"]:
+            name, text = attachment["name"], attachment["text"]
+            if not text.strip() or (name, attachment["data"]) not in originals:
+                continue
+            if re.search(non_form_marker, name, re.I):
+                continue
+            if re.search(form_marker, name + "\n" + "\n".join(text.splitlines()[:12]), re.I):
+                eligible.append(attachment)
+
+        booking_forms = []
+        if len(eligible) <= 16:
+            for attachment in eligible:
+                document = dict(mail, subject="", body="", attachments=[attachment])
+                _, values, notes, disputed, _ = propose(document, config, "", category)
+                booking_forms.append(dict(name=attachment["name"], fields=values, evidence=notes, conflicts=disputed))
+
         fields["service"] = "空运出口"
-        print(json.dumps(dict(category=category, fields=fields, evidence=evidence, conflicts=conflicts, engine=engine)))
+        print(json.dumps(dict(category=category, fields=fields, evidence=evidence, conflicts=conflicts, engine=engine, bookingForms=booking_forms)))
         """;
 }

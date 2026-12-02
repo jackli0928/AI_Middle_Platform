@@ -12,7 +12,17 @@ public sealed class Robot
     public bool Enabled { get; private set; } = true;
     public bool AutoReplyEnabled { get; private set; }
     public Guid? TrackingModelId { get; private set; }
+    public Guid? ChatFallbackModelId { get; private set; }
+    public bool ChatFallbackEnabled { get; private set; }
+    public string ChatFallbackPrompt { get; private set; } = "";
     public void ConfigureTracking(Guid? modelId) => TrackingModelId = modelId;
+    public void ConfigureChatFallback(bool enabled, Guid? modelId, string prompt)
+    {
+        if (prompt.Length > 2000) throw new ArgumentException("普通对话提示词不能超过 2000 字。");
+        if (enabled && modelId is null) throw new ArgumentException("启用普通对话兜底时请选择模型。");
+        ChatFallbackEnabled = enabled; ChatFallbackModelId = modelId; ChatFallbackPrompt = prompt.Trim();
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
     public string ReplyMode { get; private set; } = "knowledge";
     public bool ReplyToGroups { get; private set; } = true;
     public string ReplyPrompt { get; private set; } = "";

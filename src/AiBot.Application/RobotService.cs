@@ -5,7 +5,7 @@ namespace AiBot.Application;
 
 public sealed class RobotService(IRobotRepository repository, ISecretProtector secrets, IWeComGateway gateway, IAutomationRepository automation) : IRobotService
 {
-    private static RobotInfo Map(Robot r) => new(r.Id, r.Name, r.BotId, r.Description, r.Enabled, r.UpdatedAt) { TrackingModelId = r.TrackingModelId, AutoReplyEnabled = r.AutoReplyEnabled, ReplyMode = r.ReplyMode, ReplyToGroups = r.ReplyToGroups, ReplyPrompt = r.ReplyPrompt, ModelPriority = r.GetModelPriority() };
+    private static RobotInfo Map(Robot r) => new(r.Id, r.Name, r.BotId, r.Description, r.Enabled, r.UpdatedAt) { TrackingModelId = r.TrackingModelId, ChatFallbackEnabled = r.ChatFallbackEnabled, ChatFallbackModelId = r.ChatFallbackModelId, ChatFallbackPrompt = r.ChatFallbackPrompt, AutoReplyEnabled = r.AutoReplyEnabled, ReplyMode = r.ReplyMode, ReplyToGroups = r.ReplyToGroups, ReplyPrompt = r.ReplyPrompt, ModelPriority = r.GetModelPriority() };
     public async Task<IReadOnlyList<RobotInfo>> ListAsync(string? search, CancellationToken ct) => (await repository.ListAsync(search, ct)).Select(Map).ToList();
     public async Task<RobotInfo?> FindAsync(Guid id, CancellationToken ct) => await repository.FindAsync(id, ct) is { } r ? Map(r) : null;
     public async Task SaveAsync(RobotInput input, CancellationToken ct)
@@ -21,17 +21,23 @@ public sealed class RobotService(IRobotRepository repository, ISecretProtector s
         if (input.TrackingModelId is { } trackingModelId &&
             !models.Any(x => x.Id == trackingModelId && x.Enabled && x.ProtectedApiKey.Length > 0))
             throw new ArgumentException("请选择已启用且已配置密钥的轨迹意图模型。");
+        var chatFallbackEnabled = input.AutoReplyEnabled && input.ReplyMode == "quote" && input.ChatFallbackEnabled;
+        if (chatFallbackEnabled && (input.ChatFallbackModelId is not { } chatModelId ||
+            !models.Any(x => x.Id == chatModelId && x.Enabled && x.ProtectedApiKey.Length > 0)))
+            throw new ArgumentException("请选择已启用且已配置密钥的普通对话模型。");
         if (input.Id is { } id)
         {
             var robot = await repository.FindAsync(id, ct) ?? throw new ArgumentException("机器人不存在或已被删除。");
             robot.Update(input.Name, input.BotId, protectedSecret, input.Description, input.Enabled);
             robot.ConfigureTracking(input.TrackingModelId);
+            robot.ConfigureChatFallback(chatFallbackEnabled, input.ChatFallbackModelId, input.ChatFallbackPrompt);
             robot.ConfigureAutoReply(input.AutoReplyEnabled, input.ReplyMode, input.ReplyToGroups, input.ReplyPrompt, priorities);
         }
         else
         {
             var robot = Robot.Create(input.Name, input.BotId, protectedSecret ?? "", input.Description, input.Enabled);
             robot.ConfigureTracking(input.TrackingModelId);
+            robot.ConfigureChatFallback(chatFallbackEnabled, input.ChatFallbackModelId, input.ChatFallbackPrompt);
             robot.ConfigureAutoReply(input.AutoReplyEnabled, input.ReplyMode, input.ReplyToGroups, input.ReplyPrompt, priorities); repository.Add(robot);
         }
         await repository.SaveAsync(ct);

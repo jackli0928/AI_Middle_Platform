@@ -58,7 +58,7 @@ internal sealed class WeComSession(WebSocket socket, string botId, string secret
     public async Task<SendResult> SendAsync(string targetType, string targetId, string content, CancellationToken ct)
     {
         if (!ready) return new(false, "offline", "机器人长连接尚未就绪，请查看接收消息页面的连接状态。");
-        if (!await messageGate.WaitAsync(0, ct)) return new(false, "busy", "该机器人已有发送请求正在等待回执，请稍后再试。");
+        await messageGate.WaitAsync(ct);
         var attempted = false; var id = "send_" + Guid.NewGuid().ToString("N");
         try
         {

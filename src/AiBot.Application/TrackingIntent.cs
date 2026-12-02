@@ -13,6 +13,9 @@ public sealed record TrackingIntent(string Action, string[] Awbs, string[] Email
     public const string All = "全部";
 
     public static bool IsAwb(string value) => Regex.IsMatch(value, @"\A[0-9]{3}-[0-9]{8}\z");
+    public static bool IsLikelyTracking(string value) => Regex.IsMatch(value,
+        @"(?<![0-9])[0-9]{3}[\s-]*[0-9]{8}(?![0-9])|轨迹|订阅|监控|推送记录|主单|运单",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public static bool IsEmail(string value) => value.Length <= 254 && MailAddress.TryCreate(value, out var address)
         && address.Address == value && !value.Any(char.IsWhiteSpace) && !value.Contains(',');
 

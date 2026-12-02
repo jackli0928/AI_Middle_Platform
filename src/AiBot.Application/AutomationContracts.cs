@@ -25,7 +25,7 @@ public sealed class AiModelInput
     [StringLength(4096)] public string? ApiKey { get; set; }
     public bool Enabled { get; set; }
     [Range(5,30)] public int TimeoutSeconds { get; set; } = 15;
-    [Range(64,4096)] public int MaxOutputTokens { get; set; } = 1024;
+    [Range(64,8192)] public int MaxOutputTokens { get; set; } = 1024;
 }
 public sealed record AiModelInfo(Guid Id, string Name, string Provider, string Endpoint, string ModelId, string ApiStyle, bool HasApiKey, bool Enabled, int TimeoutSeconds, int MaxOutputTokens);
 public interface IAutomationRepository
@@ -59,6 +59,11 @@ public interface IMailAiCompletionClient
 {
     Task<string> CompleteMailAsync(AiModelEndpoint model, string prompt, string data, CancellationToken ct);
 }
-public interface IAiCompletionClient { Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct); }
+public sealed record ChatTurn(string Role, string Content);
+public interface IAiCompletionClient
+{
+    Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct);
+    Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct);
+}
 public interface IAutoReplyService { Task HandleAsync(Guid robotId, string connectionBotId, ReceivedMessage message, CancellationToken ct); }
 public sealed class AiCompletionException(string message) : Exception(message);

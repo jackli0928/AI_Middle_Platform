@@ -86,6 +86,8 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.Property(x => x.ProtectedSecret).HasMaxLength(2048); b.Property(x => x.Description).HasMaxLength(500);
             b.HasIndex(x => x.BotId).IsUnique();
             b.Property(x => x.AutoReplyEnabled).HasDefaultValue(false);
+            b.Property(x => x.ChatFallbackEnabled).HasDefaultValue(false);
+            b.Property(x => x.ChatFallbackPrompt).HasMaxLength(2000).HasDefaultValue("");
             b.Property(x => x.ReplyMode).HasMaxLength(10).HasDefaultValue("knowledge");
             b.Property(x => x.ReplyToGroups).HasDefaultValue(true).HasSentinel(true);
             b.Property(x => x.ReplyPrompt).HasMaxLength(2000).HasDefaultValue("");

@@ -5,6 +5,8 @@ namespace AiBot.Application;
 public static class MailSorting
 {
     public const int MaxMailBytes = 12 * 1024 * 1024;
+    public const int MaxBatchFiles = 10;
+    public const int MaxBatchBytes = 48 * 1024 * 1024;
     public const int PageSize = 30;
     public static IReadOnlyDictionary<string, string> Categories { get; } = new Dictionary<string, string>
     {

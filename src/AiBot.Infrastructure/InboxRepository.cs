@@ -39,6 +39,11 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
                     FROM ai_bot.robots r
                     WHERE r."Id" = {m.RobotId} AND r."Enabled" AND r."TrackingModelId" IS NOT NULL
                         AND NOT ({directQuote} AND r."AutoReplyEnabled" AND r."ReplyMode" = 'quote')
+                        AND NOT (r."AutoReplyEnabled" AND r."ReplyMode" = 'quote' AND EXISTS (
+                            SELECT 1 FROM ai_bot.quote_drafts q
+                            WHERE q."RobotId" = r."Id" AND q."ChatType" = {m.ChatType}
+                                AND q."ChatId" = {m.ChatId} AND q."SenderUserId" = {m.SenderUserId}
+                                AND q."Status" = 'collecting' AND q."UpdatedAt" > {m.ReceivedAt.AddHours(-24)}))
                     """, ct);
             var logId = Guid.NewGuid();
             var now = DateTimeOffset.UtcNow;

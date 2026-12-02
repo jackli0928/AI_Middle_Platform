@@ -49,6 +49,19 @@ internal static class MailMessageReader
     public static IReadOnlyList<MailAttachment> Previews(MimeMessage mail) => mail.Attachments
         .Take(MaxAttachments).Select(Preview).ToArray();
 
+    public static IEnumerable<MailAttachment> DirectPreviews(MimeMessage mail, IReadOnlyList<MailAttachment> previews)
+    {
+        var directParts = DirectParts(mail.Body).ToHashSet();
+        return mail.Attachments.Zip(previews).Where(item => directParts.Contains(item.First)).Select(item => item.Second);
+    }
+
+    private static IEnumerable<MimeEntity> DirectParts(MimeEntity? entity) => entity switch
+    {
+        Multipart group => group.SelectMany(DirectParts),
+        MimePart part => [part],
+        _ => []
+    };
+
     public static (byte[] Data, string Name)? Download(MimeMessage mail, int index)
     {
         if (index is < 0 or >= MaxAttachments || mail.Attachments.ElementAtOrDefault(index) is not { } part)

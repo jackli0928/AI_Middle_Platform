@@ -15,18 +15,34 @@ public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets
         return SendAsync(model, instructions, message, ct);
     }
 
+    public Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct)
+    {
+        if (turns.Count == 0 || turns[^1].Role != "user" || turns.Any(x => x.Role is not ("user" or "assistant")))
+            throw new ArgumentException("对话消息顺序无效。");
+        var instructions = "你是企业微信中的工作助手。请用中文简洁回答当前用户问题，不确定时明确说明，不虚构事实。回复控制在 1000 字以内。"
+            + (string.IsNullOrWhiteSpace(prompt) ? "" : "\n" + prompt);
+        return SendAsync(model, instructions, "", ct, turns);
+    }
+
     public Task<string> CompleteMailAsync(AiModelEndpoint model, string prompt, string data, CancellationToken ct) =>
         SendAsync(model, prompt, data, ct);
 
-    private async Task<string> SendAsync(AiModelEndpoint model, string instructions, string message, CancellationToken ct)
+    private async Task<string> SendAsync(AiModelEndpoint model, string instructions, string message, CancellationToken ct,
+        IReadOnlyList<ChatTurn>? turns = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(model.TimeoutSeconds));
         using var request = new HttpRequestMessage(HttpMethod.Post, model.Endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Unprotect(model.ProtectedApiKey));
         request.Content = model.ApiStyle == "responses"
-            ? JsonContent.Create(new { model = model.ModelId, instructions, input = message, max_output_tokens = model.MaxOutputTokens, store = false })
-            : JsonContent.Create(new { model = model.ModelId, messages = new[] { new { role = "system", content = instructions }, new { role = "user", content = message } }, max_tokens = model.MaxOutputTokens, stream = false });
+            ? turns is null
+                ? JsonContent.Create(new { model = model.ModelId, instructions, input = message, max_output_tokens = model.MaxOutputTokens, store = false })
+                : JsonContent.Create(new { model = model.ModelId, instructions, input = turns.Select(x => new { role = x.Role, content = x.Content }).ToArray(), max_output_tokens = model.MaxOutputTokens, store = false })
+            : JsonContent.Create(new { model = model.ModelId,
+                messages = turns is null
+                    ? new[] { new ChatTurn("system", instructions), new ChatTurn("user", message) }
+                    : new[] { new ChatTurn("system", instructions) }.Concat(turns).ToArray(),
+                max_tokens = model.MaxOutputTokens, stream = false });
         try
         {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);

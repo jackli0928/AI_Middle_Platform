@@ -52,7 +52,7 @@
         </section>
     </div>
     <section class="panel mail-panel">
-        <div class="panel-heading"><div><h2>分类与字段复核</h2><p>有多个候选值时，核对来源并填写确认值。留空时使用无冲突的识别结果。</p></div></div>
+        <div class="panel-heading"><div><h2>分类与字段复核</h2><p>有多个候选值时，可从识别值中选择或自行填写；需要时再查看来源证据。留空时使用无冲突的识别结果。</p></div></div>
         <form class="mail-body" asp-action="Save" method="post">
             <input type="hidden" name="id" value="@mail.Id" />
             <input type="hidden" name="revision" value="@mail.Revision" />

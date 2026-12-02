@@ -19,7 +19,7 @@ public sealed class AiModelEndpoint
         if (!Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) || endpoint.Length > 1024)
             throw new ArgumentException("请填写完整 HTTP/HTTPS 接口地址，不要在地址中包含密钥、查询参数或片段。");
         if (string.IsNullOrWhiteSpace(modelId) || modelId.Trim().Length > 256) throw new ArgumentException("请填写接口实际支持的模型 ID，最多 256 字。");
-        if (apiStyle is not ("responses" or "chat") || timeoutSeconds is < 5 or > 30 || maxOutputTokens is < 64 or > 4096) throw new ArgumentException("接口格式、超时或输出上限无效。");
+        if (apiStyle is not ("responses" or "chat") || timeoutSeconds is < 5 or > 30 || maxOutputTokens is < 64 or > 8192) throw new ArgumentException("接口格式、超时或输出上限无效。");
         if (enabled && string.IsNullOrEmpty(protectedKey) && string.IsNullOrEmpty(ProtectedApiKey)) throw new ArgumentException("启用模型接口前请配置 API Key。");
         Name = name.Trim(); Provider = provider.Trim(); Endpoint = uri.AbsoluteUri; ModelId = modelId.Trim(); ApiStyle = apiStyle;
         if (!string.IsNullOrEmpty(protectedKey)) ProtectedApiKey = protectedKey;

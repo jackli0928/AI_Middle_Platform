@@ -1,0 +1,26 @@
+@using AiBot.Web.Controllers
+@model IReadOnlyList<MailImportResult>
+@{
+    ViewData["Title"] = "批量导入结果";
+    var successful = Model.Count(row => row.Id.HasValue);
+}
+<div class="page-heading">
+    <div><h1>批量导入结果</h1><p>成功 @successful 封，失败 @(Model.Count - successful) 封。</p></div>
+    <a class="button secondary" asp-action="Index">返回待办</a>
+</div>
+<section class="panel mail-panel">
+    <div class="mail-table-wrap">
+        <table class="mail-table">
+            <thead><tr><th scope="col">文件</th><th scope="col">处理结果</th></tr></thead>
+            <tbody>
+            @foreach (var row in Model)
+            {
+                <tr><td>@row.FileName</td><td>
+                    @if (row.Id is { } id) { <a asp-action="Details" asp-route-id="@id">打开邮件详情</a> }
+                    else { <span class="mail-conflict">@row.Error</span> }
+                </td></tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>

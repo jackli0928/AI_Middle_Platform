@@ -81,6 +81,49 @@ public static partial class MailSortingRules
             definition.Label, fields.GetValueOrDefault(definition.Key) ?? [])).ToArray(), attachments, "规则", references);
     }
 
+    public static IReadOnlyList<MailField> ExtractBookingForms(IEnumerable<MailAttachment> attachments)
+    {
+        List<MailField> result = [];
+        foreach (var attachment in attachments)
+        {
+            if (string.IsNullOrWhiteSpace(attachment.Preview)) continue;
+            var heading = string.Join('\n', attachment.Preview.Split('\n').Take(12));
+            if (Regex.IsMatch(attachment.Name, BookingFormPriority.NonFormMarker, RegexOptions.IgnoreCase) ||
+                !Regex.IsMatch(attachment.Name + "\n" + heading, BookingFormPriority.FormMarker, RegexOptions.IgnoreCase))
+                continue;
+            Dictionary<string, List<MailCandidate>> fields = new();
+            Collect(fields, attachment.Name, attachment.Preview);
+            CorrectPdfCargoColumn(attachment, fields);
+            result.AddRange(MailFieldCatalog.Fields.Where(f => fields.ContainsKey(f.Key))
+                .Select(f => new MailField(f.Key, f.Label, fields[f.Key])));
+        }
+        return result;
+    }
+
+    private static void CorrectPdfCargoColumn(MailAttachment attachment, Dictionary<string, List<MailCandidate>> fields)
+    {
+        if (!Path.GetExtension(attachment.Name).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return;
+        var lines = attachment.Preview.Split('\n');
+        var rows = new List<Match>();
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var heading = string.Join(' ', lines.Skip(Math.Max(0, index - 3)).Take(Math.Min(3, index)));
+            if (!Regex.IsMatch(heading, @"Gross\s+Weight", RegexOptions.IgnoreCase) ||
+                !Regex.IsMatch(heading, @"Measurement|Volume|Volumn", RegexOptions.IgnoreCase)) continue;
+            var row = PdfCargoRow().Match(lines[index]);
+            if (row.Success) rows.Add(row);
+        }
+        if (rows.Count != 1) return;
+        var cargo = rows[0];
+        var gross = cargo.Groups["gross"].Value;
+        var volume = cargo.Groups["volume"].Value;
+        if (gross == volume || fields.TryGetValue("gross", out var weights) &&
+            weights.Any(candidate => !BookingInstructionRules.Equivalent("gross", candidate.Value, gross))) return;
+        if (fields.TryGetValue("volume", out var volumes) && volumes.Any(candidate =>
+            !BookingInstructionRules.Equivalent("volume", candidate.Value, gross))) return;
+        fields["volume"] = [new(volume, attachment.Name, "PDF 货量表 Measurement/CBM 列 · " + cargo.Value.Trim())];
+    }
+
     private static Dictionary<string, MailFieldDefinition> BuildLabels()
     {
         Dictionary<string, MailFieldDefinition> result = new(StringComparer.OrdinalIgnoreCase);
@@ -236,4 +279,6 @@ public static partial class MailSortingRules
     private static partial Regex NumberWithUnit();
     [GeneratedRegex(@" {2,}")]
     private static partial Regex ColumnGap();
+    [GeneratedRegex(@"\b(?<pieces>\d+)\s+(?:CTNS?|PCS?|PKGS?|PLTS?)\s+(?<gross>\d+(?:\.\d+)?)\s+(?<volume>\d+(?:\.\d+)?)(?![\d.])", RegexOptions.IgnoreCase)]
+    private static partial Regex PdfCargoRow();
 }

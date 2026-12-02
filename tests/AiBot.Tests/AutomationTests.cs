@@ -13,6 +13,45 @@ internal static class AutomationTests
 {
     public static async Task RunAsync(Action<bool, string> check)
     {
+        check(!QuoteIntent.IsInquiry("你好，今天怎么样？") && !QuoteIntent.IsInquiry("你能做什么？")
+            && !QuoteIntent.IsInquiry("你可以帮我查询价格？")
+            && QuoteIntent.IsInquiry("请帮我报价") && QuoteIntent.IsInquiry("目的地 LAX，10件，200kg，2方")
+            && QuoteIntent.IsInquiry("还差 2 CBM") && QuoteIntent.IsInquiry("FMO 97 CTN"), "普通对话与明确询价分流");
+        var mxpFields = QuoteInquiryParser.Parse("MXP数据增加到3pallets/808kgs/2.6cbm");
+        check(mxpFields.TryGetValue("destination", out var mxp) && (string)mxp == "MXP"
+            && (int)mxpFields["piece"] == 3 && (double)mxpFields["gross_weight"] == 808
+            && Math.Abs((double)mxpFields["volume"] - 2.6) < 0.000001
+            && QuoteIntent.IsStructuredCargo("MXP数据增加到3pallets/808kgs/2.6cbm")
+            && !QuoteIntent.IsStructuredCargo("你好，MXP 怎么样？"), "紧贴中文的机场码与货物字段优先识别为询价候选");
+        var roleTurns = ChatConversation.CreateTurns([("你好", "你好！"), ("我叫什么？", "你还没有告诉我名字。")], "继续聊");
+        check(roleTurns.Count == 5 && roleTurns[0] == new ChatTurn("user", "你好")
+            && roleTurns[1] == new ChatTurn("assistant", "你好！")
+            && roleTurns[2] == new ChatTurn("user", "我叫什么？")
+            && roleTurns[^1] == new ChatTurn("user", "继续聊"), "多轮对话使用正式角色消息顺序");
+        check(ConversationRoute.Parse("{\"route\":\"chat\"}") == "chat"
+            && ConversationRoute.Parse("{\"route\":\"quote\"}") == "quote"
+            && ConversationRoute.Parse("```json\n{\"route\":\"clarify\"}\n```") == "clarify"
+            && ConversationRoute.IsExit("换个话题") && ConversationRoute.IsExit("取消这票报价")
+            && ConversationRoute.IsExit("先停止这个询价")
+            && !ConversationRoute.IsExit("取消订阅") && ConversationRoute.IsQuoteFollowup("2方")
+            && ConversationRoute.IsQuoteFollowup("改成3件") && !ConversationRoute.IsQuoteFollowup("周末聊聊电影"),
+            "业务意图与报价会话退出及补充信息分离");
+        var pendingTicket = QuoteDialogue.Apply(new QuoteDialogueState(), "MXP数据增加到3pallets/808kgs/2.6cbm", new Dictionary<string, object>());
+        pendingTicket.State.AwaitingTicketChoice = true;
+        check(pendingTicket.Ready && ConversationRoute.IsAmendment("MXP数据增加到3pallets/808kgs/2.6cbm")
+            && ConversationRoute.TicketChoice("新票") == "new"
+            && ConversationRoute.TicketChoice("修改上一票") == "revision"
+            && ConversationRoute.TicketChoice("MXP 是目的地，新票") == "new"
+            && ConversationRoute.ConfirmsDestination("MXP 是目的地，新票", "MXP")
+            && !ConversationRoute.ConfirmsDestination("新票", "MXP")
+            && ConversationRoute.ConfirmsDestination("是的", "MXP", true)
+            && ConversationRoute.TicketChoice("MXP") is null
+            && ConversationRoute.TicketChoiceQuestion(pendingTicket.State).Contains("MXP")
+            && !ConversationRoute.TicketChoiceQuestion(pendingTicket.State).Contains("已查询"),
+            "已完成报价的货物修订需先确认票据关系");
+        check(TrackingIntent.IsLikelyTracking("帮我订阅 545-98910626 的轨迹")
+            && !TrackingIntent.IsLikelyTracking("你好，聊聊天气")
+            && !TrackingIntent.IsLikelyTracking("取消这票报价"), "轨迹模型故障时仅让明确轨迹消息停在轨迹流程");
         var robots = new MemoryRepository(); var repository = new MemoryAutomationRepository(robots);
         var secrets = new SecretProtector(new EphemeralDataProtectionProvider()); var ai = new FakeAiClient(); var gateway = new FakeGateway();
         var service = new AutoReplyService(repository, robots, secrets, ai, gateway);
@@ -116,9 +155,18 @@ internal static class AutomationTests
             && Math.Abs((double)boxesStep.Calls[0]["volume"] - 6.11) < 0.000001,
             "10boxes 的完整英文询价通过件数与尺寸校验");
         var ctnStep = QuoteDialogue.Apply(new QuoteDialogueState(), "FMO 97 CTN / 1260 KG / 10.49 CBM", new Dictionary<string, object>());
-        check(!ctnStep.Ready && ctnStep.State.Fields["piece"] == "97"
-            && ctnStep.Question!.Contains("目的地是否为 FMO") && !ctnStep.Question.Contains("总件数"),
-            "单数 CTN 可识别件数，机场方向不明仍需确认");
+        check(ctnStep.Ready && ctnStep.Calls[0]["destination"].Equals("FMO")
+            && ctnStep.Calls[0]["piece"].Equals(97),
+            "单一前置机场码加完整货物数据可直接识别目的地和件数");
+        check(QuoteDialogue.Apply(new QuoteDialogueState(), "FMO 97 CTN / 1260 KG / 10.49 CBM，28日ready",
+                new Dictionary<string, object>()).Ready
+            && QuoteInquiryParser.IsCompleteInquiry("FMO 97 CTN / 1260 KG / 10.49 CBM，28日ready"),
+            "带备货日期的前置机场询价直接进入报价队列");
+        check(!QuoteDialogue.Apply(new QuoteDialogueState(), "SZX 97 CTN / 1260 KG / 10.49 CBM",
+                new Dictionary<string, object>()).Ready
+            && !QuoteDialogue.Apply(new QuoteDialogueState(), "FMO LHR 97 CTN / 1260 KG / 10.49 CBM",
+                new Dictionary<string, object>()).Ready,
+            "常用起运机场或多个机场码不按前置目的地猜测");
         check((int)QuoteInquiryParser.Parse("3 drums 50kg 1cbm to LHR")["piece"] == 3
             && (int)QuoteInquiryParser.Parse("4 PKG 50kg 1cbm to LHR")["piece"] == 4
             && (int)QuoteInquiryParser.Parse("2袋50kg1cbm到LHR")["piece"] == 2,
@@ -152,6 +200,18 @@ internal static class AutomationTests
         check(shortRoute.Ready && (string)shortRoute.Calls[0]["destination"] == "MAD"
             && (int)shortRoute.Calls[0]["piece"] == 5,
             "模型不可用时，货物数据后单一机场码的完整询价仍可报价");
+        var destinationFollowUp = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "5CTN/0.3CBM/78KG 麻烦帮看看CA,O3价格", new Dictionary<string, object>());
+        var destinationCompleted = QuoteDialogue.Apply(destinationFollowUp.State, "FRA", new Dictionary<string, object>());
+        check(!destinationFollowUp.Ready && destinationFollowUp.Question!.Contains("目的地机场")
+            && destinationCompleted.Ready && destinationCompleted.Calls[0]["destination"].Equals("FRA")
+            && destinationCompleted.Calls[0]["all_content"].Equals("5CTN/0.3CBM/78KG 麻烦帮看看CA,O3价格\nFRA"),
+            "缺目的地的本票接受单独机场码补充并保留原文");
+        var anotherDestinationFollowUp = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "5CTN/0.3CBM/78KG 麻烦帮看看CA,O3价格", new Dictionary<string, object>());
+        check(!QuoteDialogue.Apply(anotherDestinationFollowUp.State, "DHL", new Dictionary<string, object>()).Ready
+            && !QuoteDialogue.Apply(new QuoteDialogueState(), "FRA", new Dictionary<string, object>()).Ready,
+            "无待补本票或非机场缩写不会单独触发报价");
         var multipleAirports = QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG SZX MAD 请报价", new Dictionary<string, object>());
         check(!multipleAirports.Ready && !multipleAirports.State.Fields.ContainsKey("destination")
             && !QuoteDialogue.Apply(new QuoteDialogueState(), "5CTN/0.3CBM/78KG 从MAD发", new Dictionary<string, object>()).Ready,
@@ -177,9 +237,22 @@ internal static class AutomationTests
             && !QuoteInquiryParser.Parse("Toronto，2件150KG，1.5CBM").ContainsKey("destination"),
             "英文 To 机场码可识别，普通英文单词不误判为目的地");
         check(QuoteInquiryParser.IsCompleteInquiry(englishInquiry)
+            && QuoteInquiryParser.IsCompleteInquiry("PVG-LAX 14plts/3262kg/28.64cbm\n1.1*1.2*1.55*14")
+            && QuoteInquiryParser.IsCompleteInquiry("PVG-LAX\nPVG-LAX 14plts/3262kg/28.64cbm\n1.1*1.2*1.55*14")
+            && !QuoteInquiryParser.IsCompleteInquiry("PVG-LAX\nPVG-SFO 14plts/3262kg/28.64cbm")
+            && !QuoteInquiryParser.IsCompleteInquiry("PVG-PEK-LAX 14plts/3262kg/28.64cbm")
+            && QuoteInquiryParser.IsCompleteInquiry("5件，200KG，1.5cbm，LEJ，")
+            && QuoteInquiryParser.IsCompleteInquiry("5件，200KG，1.5cbm，LEJ，请报价")
+            && !QuoteInquiryParser.IsCompleteInquiry("5件，200KG，1.5cbm，SZX LEJ")
+            && !QuoteInquiryParser.IsCompleteInquiry("5件，200KG，1.5cbm，从LEJ发")
+            && !QuoteInquiryParser.IsCompleteInquiry("5件，200KG，1.5cbm，DHL")
             && !QuoteInquiryParser.IsCompleteInquiry("订阅 LHR 轨迹，2件150KG，1.5CBM")
             && !QuoteInquiryParser.IsCompleteInquiry("to LHR，2件150KG"),
             "完整询价可直达报价，轨迹指令与缺项询价仍走原分流");
+        var hyphenRoute = QuoteDialogue.Apply(new QuoteDialogueState(), "PVG-LAX\nPVG-LAX 14plts/3262kg/28.64cbm\n1.1*1.2*1.55*14", new Dictionary<string, object>());
+        check(hyphenRoute.Ready && hyphenRoute.Calls[0]["origin"].Equals("PVG")
+            && hyphenRoute.Calls[0]["destination"].Equals("LAX") && hyphenRoute.Calls[0]["piece"].Equals(14),
+            "重复一致的连字符机场航线识别起运地和目的地并保留货物字段");
         var shorthandStep = QuoteDialogue.Apply(new QuoteDialogueState(), shorthand, new Dictionary<string, object>());
         check(shorthandStep.Ready && shorthandStep.Calls.Count == 1
             && shorthandStep.Calls[0]["origin"].Equals("SZX,CAN")
@@ -268,6 +341,17 @@ internal static class AutomationTests
         handler.Body = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"Chat答案\"}}]}";
         check(await client.CompleteAsync(b, "", "问题", default) == "Chat答案", "兼容 Chat Completions 响应可生成回复");
         using (var request = JsonDocument.Parse(handler.Request)) check(request.RootElement.GetProperty("messages").GetArrayLength() == 2 && !request.RootElement.GetProperty("stream").GetBoolean(), "Chat 仅发送当前问题与系统提示，不携带历史会话");
+        check(await client.CompleteConversationAsync(b, "规则", roleTurns, default) == "Chat答案", "Chat 多轮生成成功");
+        using (var request = JsonDocument.Parse(handler.Request))
+            check(request.RootElement.GetProperty("messages").GetArrayLength() == 6
+                && request.RootElement.GetProperty("messages")[2].GetProperty("role").GetString() == "assistant",
+                "Chat 多轮请求使用正式用户和助手角色");
+        handler.Body = "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Responses答案\"}]}]}";
+        check(await client.CompleteConversationAsync(a, "规则", roleTurns, default) == "Responses答案", "Responses 多轮生成成功");
+        using (var request = JsonDocument.Parse(handler.Request))
+            check(request.RootElement.GetProperty("input").GetArrayLength() == 5
+                && request.RootElement.GetProperty("input")[1].GetProperty("role").GetString() == "assistant",
+                "Responses 多轮请求使用正式用户和助手角色");
         handler.Code = HttpStatusCode.Unauthorized; handler.Body = "secret-provider-error-test-key";
         try { await client.CompleteAsync(a, "", "", default); check(false, "HTTP 错误应抛出"); }
         catch (AiCompletionException ex) { check(ex.Message.Contains("401") && !ex.Message.Contains("test-key"), "模型接口错误不记录原始响应及密钥"); }

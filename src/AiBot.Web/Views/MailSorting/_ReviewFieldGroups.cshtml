@@ -8,6 +8,11 @@
         @foreach (var row in group)
         {
             var field = row.Field;
+            var choices = field.HasConflict
+                ? field.Candidates.Select(candidate => candidate.Value.Trim())
+                    .Where(value => value.Length is > 0 and <= 1500)
+                    .Distinct(StringComparer.Ordinal).ToArray()
+                : [];
             <div class="field mail-field @(row.Required && row.NeedsInput ? "mail-field-needs-input" : "")">
                 @if (field.Key == "service")
                 {
@@ -19,17 +24,27 @@
                     <label for="mail-field-@field.Key">
                         @field.Label
                         @if (row.Required) { <span class="mail-field-required">必填</span> }
+                        @if (!row.HasManualValue && !field.HasConflict && field.Candidates.Any(candidate => candidate.Source.StartsWith("托书优先", StringComparison.Ordinal)))
+                        { <span class="mail-source-priority">托书优先</span> }
                         @if (field.HasConflict)
                         {
                             <span class="@(row.HasManualValue ? "mail-field-required" : "mail-conflict")">@(row.HasManualValue ? "字段冲突已核对" : "字段冲突")</span>
                         }
                     </label>
                     <input id="mail-field-@field.Key" name="fields[@field.Key]" maxlength="1500"
-                        value="@row.ManualValue" placeholder="@(row.RecognizedValue ?? (row.Required ? "请补录" : ""))" />
+                        value="@row.ManualValue" placeholder="@(row.RecognizedValue ?? (row.Required ? "请补录" : ""))"
+                        list="@(choices.Length > 0 ? $"mail-choices-{field.Key}" : null)" />
+                    @if (choices.Length > 0)
+                    {
+                        <datalist id="mail-choices-@field.Key">
+                            @foreach (var value in choices) { <option value="@value"></option> }
+                        </datalist>
+                        <small>可从识别值中选择，也可自行填写。</small>
+                    }
                 }
                 @if (!string.IsNullOrWhiteSpace(field.ReviewEvidence))
                 {
-                    <details class="mail-evidence"><summary>查看原文冲突证据</summary><pre class="mail-text">@field.ReviewEvidence</pre></details>
+                    <details class="mail-evidence"><summary>@(field.HasConflict ? "查看原文冲突证据" : "查看原文对照证据")</summary><pre class="mail-text">@field.ReviewEvidence</pre></details>
                 }
                 @if (field.Candidates.Count > 0)
                 {

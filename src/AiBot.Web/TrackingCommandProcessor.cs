@@ -31,6 +31,11 @@ public sealed class TrackingCommandProcessor(
             .SingleOrDefaultAsync(x => x.Id == robot.TrackingModelId && x.Enabled && x.ProtectedApiKey != "", ct);
         if (model is null)
         {
+            if (!TrackingIntent.IsLikelyTracking(message.Content))
+            {
+                await FallBackAsync(command, robot, message, ct);
+                return;
+            }
             await ReplyAsync(command, message, "failed", "轨迹意图模型未启用或缺少凭证，请联系管理员。", ct);
             return;
         }
@@ -52,7 +57,13 @@ public sealed class TrackingCommandProcessor(
         catch (Exception ex) when (ex is JsonException or AiCompletionException or KeyNotFoundException
             or InvalidOperationException or ArgumentException or System.Security.Cryptography.CryptographicException || ex is OperationCanceledException && !ct.IsCancellationRequested)
         {
-            await ReplyAsync(command, message, "clarify", "这次没有识别出可靠的指令。请明确说明主单号、要执行的操作和邮箱。", ct);
+            logger.LogWarning("轨迹意图识别未完成（{Type}）。", ex.GetType().Name);
+            if (!TrackingIntent.IsLikelyTracking(message.Content))
+            {
+                await FallBackAsync(command, robot, message, ct);
+                return;
+            }
+            await ReplyAsync(command, message, "clarify", "没有识别到具体指令，请确认！", ct);
             return;
         }
 

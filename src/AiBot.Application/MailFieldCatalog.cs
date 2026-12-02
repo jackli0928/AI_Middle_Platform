@@ -9,6 +9,7 @@ public static class MailFieldCatalog
         new("customer", "委托客户", "text", "基础信息", true, "客户", "客户名称", "委托方", "委托方名称", "委托单位", "委托公司", "customer", "booking customer"),
         new("salesperson", "销售员", "text", "基础信息", true, "salesperson", "业务"),
         new("service", "主服务项", "fixed", "基础信息", true),
+        new("internal_reference", "内部业务编号", "text", "委托属性", false, "内部业务编号"),
         new("reference", "客户参考号", "text", "委托属性", false, "委托号", "客户委托号", "customer ref", "reference", "job no"),
         new("settlement", "客户结算方式", "text", "委托属性", true),
         new("trade", "贸易条款", "text", "委托属性", true, "incoterms"),

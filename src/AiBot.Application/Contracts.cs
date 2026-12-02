@@ -6,6 +6,9 @@ namespace AiBot.Application;
 public sealed record RobotInfo(Guid Id, string Name, string BotId, string Description, bool Enabled, DateTimeOffset UpdatedAt)
 {
     public Guid? TrackingModelId { get; init; }
+    public bool ChatFallbackEnabled { get; init; }
+    public Guid? ChatFallbackModelId { get; init; }
+    public string ChatFallbackPrompt { get; init; } = "";
     public bool AutoReplyEnabled { get; init; }
     public string ReplyMode { get; init; } = "knowledge";
     public bool ReplyToGroups { get; init; } = true;
@@ -21,6 +24,9 @@ public sealed class RobotInput
     [StringLength(500), DisplayFormat(ConvertEmptyStringToNull = false)] public string Description { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public Guid? TrackingModelId { get; set; }
+    public bool ChatFallbackEnabled { get; set; }
+    public Guid? ChatFallbackModelId { get; set; }
+    [StringLength(2000), DisplayFormat(ConvertEmptyStringToNull = false)] public string ChatFallbackPrompt { get; set; } = "";
     public bool AutoReplyEnabled { get; set; }
     public string ReplyMode { get; set; } = "knowledge";
     public bool ReplyToGroups { get; set; } = true;

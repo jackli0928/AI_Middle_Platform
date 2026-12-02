@@ -200,8 +200,20 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         var parsed = original ?? result;
         DateOnly? mailDate = mime.Headers.Contains(HeaderId.Date) && mime.Date != DateTimeOffset.MinValue
             ? DateOnly.FromDateTime(mime.Date.Date) : null;
-        var enriched = BookingInstructionRules.Enrich(parsed, subject, mailDate);
-        return original is not null || rulesOnly ? enriched : await model.SuggestAsync(subject, enriched, category, ct);
+        var enriched = BookingInstructionRules.Enrich(parsed, subject, mailDate, categoryLocked: category is not null);
+        var directForms = MailSortingRules.ExtractBookingForms(MailMessageReader.DirectPreviews(mime, result.Attachments));
+        IReadOnlyList<MailField> bookingForms = original?.BookingFormFields ?? directForms;
+        if (original is not null)
+            foreach (var corrected in directForms.Where(field => field.Key == "volume" &&
+                         field.Candidates.Count == 1 && field.Candidates[0].Evidence.StartsWith("PDF 货量表 Measurement/CBM 列 · ", StringComparison.Ordinal)))
+            {
+                var source = corrected.Candidates[0].Source;
+                bookingForms = bookingForms.Where(field => field.Key != corrected.Key || field.RequiresReview ||
+                    !field.Candidates.Any(candidate => candidate.Source == source)).Append(corrected).ToArray();
+            }
+        var resolved = BookingFormPriority.Apply(enriched, bookingForms,
+            snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000));
+        return original is not null || rulesOnly ? resolved : await model.SuggestAsync(subject, resolved, category, ct);
     }
 
     private async Task<MailRuleSnapshot?> ReadRulesAsync(CancellationToken ct) =>

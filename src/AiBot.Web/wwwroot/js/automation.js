@@ -7,6 +7,7 @@ function updateReplySettings() {
     document.querySelector('#knowledge-reply-help').hidden = replyMode.value !== 'knowledge';
     document.querySelector('#ai-reply-options').hidden = !['ai', 'quote'].includes(replyMode.value);
     document.querySelector('#quote-reply-help').hidden = replyMode.value !== 'quote';
+    document.querySelector('#chat-fallback-options').hidden = replyMode.value !== 'quote';
     document.querySelector('#group-reply-setting').hidden = replyMode.value === 'quote';
     document.querySelector('#model-choice-label').textContent = replyMode.value === 'quote' ? '询价解析方式' : 'AI 模型优先级';
     document.querySelectorAll('#model-priority-list select, #model-priority-template select').forEach(select => {

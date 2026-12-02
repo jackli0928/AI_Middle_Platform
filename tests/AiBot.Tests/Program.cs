@@ -125,6 +125,7 @@ var disabled = Robot.Create("停用", "disabled", "encrypted", "", false); facto
 await InboxTests.RunAsync(factory, client, Check);
 await MailSortingTests.RunMvcChecksAsync(factory, client, Check);
 MailSortingTests.RunBookingInstructionChecks(Check);
+MailSortingTests.RunCrossStationTemplateChecks(Check);
 await MailSortingTests.RunConfiguredModelChecksAsync(Check);
 await Reject(() => robots.SendAsync(new SendInput { RobotId = disabled.Id, UserId = "test", Content = "test" }, "reviewer", default), "停用机器人禁止发送");
 await robots.DeleteAsync(robotEntity.Id, default);
@@ -158,7 +159,16 @@ using var db = new BotDbContext(new DbContextOptionsBuilder<BotDbContext>().UseN
 Check(!db.Database.HasPendingModelChanges(), "EF 迁移快照与当前 PostgreSQL 模型一致");
 var sql = db.Database.GenerateCreateScript();
 Check(sql.Contains("ai_bot.robots") && sql.Contains("ai_bot.message_logs") && sql.Contains("ai_bot.admin_users"), "全部业务表位于 ai_bot schema");
-if (args.Contains("--postgres")) await PostgresTests.RunAsync(Check);
+if (args.Contains("--postgres"))
+{
+    try { await PostgresTests.RunAsync(Check); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine("PostgreSQL checks failed: " + ex);
+        Environment.ExitCode = 1;
+        return;
+    }
+}
 Console.WriteLine($"\n{checks} checks passed. Real WeCom network is not used; PostgreSQL integration: {args.Contains("--postgres")}.");
 }
 }

@@ -9,7 +9,11 @@ public sealed record MailField(string Key, string Label, IReadOnlyList<MailCandi
 }
 public sealed record MailAttachment(string Name, string Preview, string? Note);
 public sealed record MailAnalysis(string Category, string Body, IReadOnlyList<MailField> Fields,
-    IReadOnlyList<MailAttachment> Attachments, string Engine, IReadOnlyList<string> References);
+    IReadOnlyList<MailAttachment> Attachments, string Engine, IReadOnlyList<string> References)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<MailField> BookingFormFields { get; init; } = [];
+}
 public sealed record MailReview(string Category, Dictionary<string, string> Fields, bool Confirmed);
 public sealed record SortedMail(Guid Id, string Fingerprint, string Subject, string Sender, string Source,
     DateTimeOffset ReceivedAt, int Revision, MailAnalysis Analysis, MailReview? Review);

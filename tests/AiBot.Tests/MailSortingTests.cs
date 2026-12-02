@@ -70,6 +70,54 @@ internal static class MailSortingTests
             Field("volume_weight").Candidates.Count == 0, "订舱正文与附件冲突保留双方证据并隐藏有争议的自动计费重");
     }
 
+    public static void RunCrossStationTemplateChecks(Action<bool, string> check)
+    {
+        MailAnalysis Analyze(string subject, string body = "", bool locked = false)
+        {
+            var fields = MailFieldCatalog.Fields.Select(f => new MailField(f.Key, f.Label, [])).ToArray();
+            return BookingInstructionRules.Enrich(new("review", body, fields, [], "规则", []),
+                subject, new DateOnly(2026, 11, 23), locked);
+        }
+        MailField Field(MailAnalysis result, string key) => result.Fields.Single(f => f.Key == key);
+        string? Value(MailAnalysis result, string key) => Field(result, key).Candidates.SingleOrDefault()?.Value;
+        var north = Analyze("新订舱示例 PEK-FCO VIA CA // 业务编号：SAE123456");
+        var south = Analyze("出口指令 SZX-PEK-BCN BY CA/24 9CTNS/168KG/0.97CBM S/示例发货方 C/示例收货方");
+        var mixed = Analyze("空运出货指令 请订CZ/CAN-JFK-YUL 1 Plt/80*60*125cm/180kg/0.6cbm");
+        var labelled = Analyze("新托书 CAN to AMS by CZ 件数:2 重量:19.000 体积:0.1000");
+        check(north.Category == "request" && Value(north, "carrier") == "CA" && Value(north, "internal_reference") == "SAE123456" &&
+            Value(north, "reference") is null && Value(south, "transit") == "PEK" && Value(south, "destination") == "BCN" &&
+            Value(south, "etd") == "2026-11-24" && Value(south, "pieces") == "9" &&
+            Value(south, "document_shipper") == "示例发货方" && Value(south, "master_shipper") is null &&
+            Value(mixed, "dimensions") == "80*60*125CM" && Value(mixed, "gross") == "180" &&
+            Value(labelled, "volume") == "0.1000", "跨站模板识别航路、航司、三项货量、尺寸和单方证据");
+
+        var rendered = south with
+        {
+            Body = "路径：SZX-PEK-BCN BY CA/24" + "\n卖价 65/kg",
+            Fields = south.Fields.Select(f => f.Key switch
+            {
+                "origin" => f with { Candidates = [new("路径：SZX-PEK-BCN BY CA", "附件", "原始航线")] },
+                "sell_rate" => f with { Candidates = [new("65/kg 自操作", "附件", "原始报价")] },
+                _ => f
+            }).ToArray()
+        };
+        var normalized = BookingInstructionRules.Enrich(rendered, "出口指令 SZX-PEK-BCN BY CA/24", new DateOnly(2026, 11, 23));
+        check(Value(normalized, "origin") == "SZX" && Value(normalized, "sell_rate") == "65",
+            "相互等价的航线和运价写法不触发误报冲突");
+
+        var alternatives = Analyze("空运出货指令 PVG-ORD/CVG 订QF+CA/25号");
+        check(Field(alternatives, "destination").HasConflict && Field(alternatives, "carrier").HasConflict &&
+            Value(alternatives, "etd") is null &&
+            Analyze("Re: 空运出货指令 PVG-JFK BY CA").Category == "review" &&
+            Analyze("空运出货指令 PVG-JFK BY CA", locked: true).Category == "review",
+            "备选航司与目的港保留冲突，回复和固定分类不被主题模板覆盖");
+
+        var disputedPdf = MailSortingRules.ExtractBookingForms([new MailAttachment("booking-form.pdf",
+            "Gross Weight  Measurement\n体积: 0.77\n23 CTNS 146 0.5400", null)]);
+        check(disputedPdf.Single(field => field.Key == "volume").Candidates.Single().Value == "0.77",
+            "PDF 另有明确体积值时不按货量表覆盖，保留原值待核对");
+    }
+
     public static async Task RunConfiguredModelChecksAsync(Action<bool, string> check)
     {
         var repository = new MemoryAutomationRepository(new MemoryRepository());
@@ -163,6 +211,10 @@ internal static class MailSortingTests
             "待办列表显示航线及人工确认的字段摘要");
         check(listed.Id == id,
             "邮件待办按主题、分类和状态筛选");
+
+        await CheckPdfCargoColumnAsync(sorting, "native", check);
+
+        await CheckBookingFormPriorityAsync(sorting, "native", check);
 
         var reply = Encoding.UTF8.GetBytes("""
             From: agent@sample.invalid
@@ -267,11 +319,31 @@ internal static class MailSortingTests
         using var imported = await client.PostAsync("/MailSorting/Import", upload);
         check(imported.StatusCode == HttpStatusCode.Redirect && imported.Headers.Location?.OriginalString.Contains("/MailSorting/Details") == true,
             "登录后可通过中台页面导入 .eml");
+        using var batch = new MultipartFormDataContent();
+        batch.Add(new ByteArrayContent(raw), "file", "known.eml");
+        batch.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("From: records@sample.invalid\r\nSubject: Batch booking\r\nMessage-ID: <mvc-batch@sample.invalid>\r\n\r\nBooking request")), "file", "new.eml");
+        batch.Add(new ByteArrayContent("invalid"u8.ToArray()), "file", "invalid.txt");
+        batch.Add(new StringContent(Token(index)), "__RequestVerificationToken");
+        using var batchResponse = await client.PostAsync("/MailSorting/Import", batch);
+        var batchHtml = WebUtility.HtmlDecode(await batchResponse.Content.ReadAsStringAsync());
+        var batchMails = await sorting.ListAsync("Batch booking", "", "", 1, default);
+        check(batchResponse.StatusCode == HttpStatusCode.OK && batchHtml.Contains("成功 2 封，失败 1 封") &&
+            batchHtml.Contains("invalid.txt") && batchHtml.Contains("12 MB 以内") &&
+            batchHtml.Contains(imported.Headers.Location!.OriginalString) &&
+            batchHtml.Contains(batchMails.Single().Id.ToString()),
+            "批量上传独立处理有效邮件与错误文件，重复邮件复用原记录");
+
         var detailsUri = imported.Headers.Location!;
         var details = await client.GetStringAsync(detailsUri);
         check(WebUtility.HtmlDecode(details).Contains("字段冲突") && details.Contains("packing.txt"),
             "分拣详情显示真实字段冲突和附件");
         var rendered = WebUtility.HtmlDecode(details);
+        var pieceChoices = Regex.Match(rendered, "<datalist id=\"mail-choices-pieces\">(?<values>.*?)</datalist>", RegexOptions.Singleline)
+            .Groups["values"].Value;
+        check(rendered.Contains("list=\"mail-choices-pieces\"") &&
+            pieceChoices.Contains("value=\"12\"") && pieceChoices.Contains("value=\"11\"") &&
+            !pieceChoices.Contains("正文") && !pieceChoices.Contains("附件"),
+            "冲突字段下拉候选展示识别值，不把来源当作选项");
         var requiredAt = rendered.IndexOf("待补录的必填字段", StringComparison.Ordinal);
         var readyAt = rendered.IndexOf("已识别或已补录的必填字段", StringComparison.Ordinal);
         var optionalAt = rendered.IndexOf("选填字段", StringComparison.Ordinal);
@@ -321,7 +393,79 @@ internal static class MailSortingTests
             analysis.Fields.Single(f => f.Key == "gross").Candidates.Any(c => c.Value == "186.5") &&
             analysis.Fields.Single(f => f.Key == "pieces").HasConflict,
             "原工作台解析器恢复装箱单 CSV 的毛重、品名和正文与附件的件数冲突");
+        await CheckPdfCargoColumnAsync(sorting, "legacy", check);
+        await CheckBookingFormPriorityAsync(sorting, "legacy", check);
         await CheckSyncedRulesAsync(db, python, parser, check);
+    }
+
+    private static async Task CheckBookingFormPriorityAsync(IMailSorting sorting, string route, Action<bool, string> check)
+    {
+        const string content = """
+            --mail-test
+            Content-Type: text/plain; charset=UTF-8
+
+            件数: 12
+            毛重: 130
+            体积: 0.5
+            --mail-test
+            Content-Type: text/plain; charset=UTF-8; name="booking-form.txt"
+            Content-Disposition: attachment; filename="booking-form.txt"
+
+            件数: 11
+            毛重: 155
+            体积: 1.2
+            --mail-test--
+            """;
+        var raw = Eml($"booking-form-{route}@sample.invalid", "Booking request PVG-SIN", content);
+        var id = await sorting.ImportAsync(raw, "样本", "测试员", null, default);
+        var mail = (await sorting.FindAsync(id, default))!;
+        MailField Field(SortedMail item, string key) => item.Analysis.Fields.Single(f => f.Key == key);
+        var pieces = Field(mail, "pieces");
+        check(!pieces.HasConflict && pieces.Candidates.Single().Value == "11" &&
+            pieces.Candidates[0].Source.Contains("托书优先") && pieces.ReviewEvidence?.Contains("12") == true &&
+            Field(mail, "gross").Candidates.Single().Value == "155" &&
+            Field(mail, "customer_weight").Candidates.Single().Value == "200",
+            $"{route} 直接托书覆盖正文候选，保留原文并重算计费重");
+
+        check(await sorting.ReviewAsync(mail, new("request", new() { ["pieces"] = "14" }, false), "测试员", default)
+            && await sorting.ReanalyzeAsync((await sorting.FindAsync(id, default))!, "测试员", default)
+            && (await sorting.FindAsync(id, default))!.Review?.Fields["pieces"] == "14",
+            $"{route} 托书优先识别保留人工保存的值");
+
+        var twoForms = content.Replace("--mail-test--", """
+            --mail-test
+            Content-Type: text/plain; charset=UTF-8; name="booking-form-v2.txt"
+            Content-Disposition: attachment; filename="booking-form-v2.txt"
+
+            件数: 10
+            --mail-test--
+            """);
+        var conflictId = await sorting.ImportAsync(Eml($"booking-forms-{route}@sample.invalid", "Booking request PVG-SIN", twoForms),
+            "样本", "测试员", null, default);
+        var disputed = Field((await sorting.FindAsync(conflictId, default))!, "pieces");
+        check(disputed.HasConflict && disputed.Candidates.Any(c => c.Value == "11") && disputed.Candidates.Any(c => c.Value == "10"),
+            $"{route} 两份直接托书不同值时保留冲突");
+
+        var nestedForm = content.Replace("""
+            --mail-test
+            Content-Type: text/plain; charset=UTF-8; name="booking-form.txt"
+            """, """
+            --mail-test
+            Content-Type: message/rfc822
+            Content-Disposition: attachment; filename="old.eml"
+
+            From: example@sample.invalid
+            Subject: Previous order
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary=inner-booking
+
+            --inner-booking
+            Content-Type: text/plain; charset=UTF-8; name="booking-form.txt"
+            """).Replace("--mail-test--", "--inner-booking--\n--mail-test--");
+        var nestedId = await sorting.ImportAsync(Eml($"booking-nested-{route}@sample.invalid", "Booking request PVG-SIN", nestedForm),
+            "样本", "测试员", null, default);
+        var nested = Field((await sorting.FindAsync(nestedId, default))!, "pieces");
+        check(nested.Candidates.All(c => !c.Source.Contains("托书优先")), $"{route} 转发历史邮件内的托书无优先级");
     }
 
     private static async Task CheckSyncedRulesAsync(BotDbContext db, string python, string parser, Action<bool, string> check)
@@ -379,6 +523,33 @@ internal static class MailSortingTests
                 "原 Python 解析器即时使用页面保存的规则，优先于原导入快照");
         }
         finally { File.Delete(path); }
+    }
+
+    private static async Task CheckPdfCargoColumnAsync(IMailSorting sorting, string route, Action<bool, string> check)
+    {
+        var pdf = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "booking-cargo-column.pdf"));
+        var raw = Eml($"pdf-cargo-{route}@sample.invalid", "Booking request 23CTNS/146kgs/0.54cbm SZX-WAW", $"""
+            --mail-test
+            Content-Type: text/plain; charset=UTF-8
+
+            件毛体：23CTNS/146kgs/0.54cbm
+            --mail-test
+            Content-Type: application/pdf; name="booking-form.pdf"
+            Content-Disposition: attachment; filename="booking-form.pdf"
+            Content-Transfer-Encoding: base64
+
+            {Convert.ToBase64String(pdf)}
+            --mail-test--
+            """);
+        var id = await sorting.ImportAsync(raw, "脱敏样本", "测试员", null, default);
+        var fields = (await sorting.FindAsync(id, default))!.Analysis.Fields.ToDictionary(field => field.Key);
+        check(fields["volume"].Candidates.Count > 0 && !fields["volume"].HasConflict &&
+            fields["volume"].Candidates.All(candidate => decimal.Parse(candidate.Value, System.Globalization.CultureInfo.InvariantCulture) == 0.54m) &&
+            fields["gross"].Candidates.Count > 0 && !fields["gross"].HasConflict &&
+            fields["gross"].Candidates.All(candidate => candidate.Value == "146") &&
+            fields["pieces"].Candidates.Count > 0 && !fields["pieces"].HasConflict &&
+            fields["pieces"].Candidates.All(candidate => candidate.Value == "23"),
+            $"{route} PDF 托书货量表按 Measurement/CBM 列取体积，不把毛重 146 当体积");
     }
 
     private static byte[] Eml(string messageId, string subject, string body) => Encoding.UTF8.GetBytes($"""

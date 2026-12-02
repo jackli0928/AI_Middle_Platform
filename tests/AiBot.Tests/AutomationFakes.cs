@@ -13,7 +13,7 @@ public sealed class MemoryAutomationRepository(MemoryRepository robots) : IAutom
     public Task<IReadOnlyList<AiModelEndpoint>> ModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<AiModelEndpoint>>(Models.ToList());
     public Task<AiModelEndpoint?> ModelByIdAsync(Guid id, CancellationToken ct) => Task.FromResult(Models.SingleOrDefault(x => x.Id == id));
     public Task<Robot?> RobotAsync(Guid id, CancellationToken ct) => Task.FromResult(robots.Robots.SingleOrDefault(x => x.Id == id));
-    public Task<bool> ModelInUseAsync(Guid id, CancellationToken ct) => Task.FromResult(robots.Robots.Any(x => x.GetModelPriority().Contains(id)));
+    public Task<bool> ModelInUseAsync(Guid id, CancellationToken ct) => Task.FromResult(robots.Robots.Any(x => x.GetModelPriority().Contains(id) || x.TrackingModelId == id || x.ChatFallbackModelId == id));
     public void Add(KnowledgeEntry entry) => Entries.Add(entry); public void Remove(KnowledgeEntry entry) => Entries.Remove(entry);
     public void Add(AiModelEndpoint model) => Models.Add(model); public void Remove(AiModelEndpoint model) => Models.Remove(model);
     public Task SaveAsync(CancellationToken ct) => Task.CompletedTask;
@@ -28,4 +28,6 @@ public sealed class FakeAiClient : IAiCompletionClient
     public Func<AiModelEndpoint, string> Generate { get; set; } = _ => "这是一条模拟 AI 回复。";
     public Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct)
     { Calls.Add(model.Id); return Task.FromResult(Generate(model)); }
+    public Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct)
+        => CompleteAsync(model, prompt, turns[^1].Content, ct);
 }

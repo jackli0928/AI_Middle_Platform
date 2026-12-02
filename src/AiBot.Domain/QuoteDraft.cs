@@ -31,7 +31,22 @@ public sealed class QuoteDraft
 
     public void Complete()
     {
+        if (Status != "processing") throw new InvalidOperationException("询价尚未进入查价阶段。");
         Status = "quoted";
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void BeginQuote()
+    {
+        if (Status != "collecting") throw new InvalidOperationException("询价状态无效。");
+        Status = "processing";
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void Fail()
+    {
+        if (Status != "processing") return;
+        Status = "failed";
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 

@@ -189,8 +189,9 @@ public sealed class WeComGateway(IServiceScopeFactory scopes, ISecretProtector s
 
             if (trackingQueued)
                 await TryStartReplyStreamAsync(robot, message, "已收到，正在识别你的指令…", ct);
-            else if (quoteQueued && scope.ServiceProvider.GetService<QuoteMcpClient>()?.Configured == true)
-                await TryStartReplyStreamAsync(robot, message, "已收到询价，正在识别报价条件…", ct);
+            else if (quoteQueued)
+                await TryStartReplyStreamAsync(robot, message, robot.ChatFallbackEnabled
+                    ? "已收到消息，正在识别处理方式…" : "已收到询价，正在识别报价条件…", ct);
 
             // Queued workers can now safely update or finish the receipt. Ordinary reply code also uses that path.
             receipt.TrySetResult();

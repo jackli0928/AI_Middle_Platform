@@ -73,30 +73,65 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         return View(new MailSortingDetails(mail, await sorting.AuditAsync(id, ct), model?.Name));
     }
 
-    [HttpPost, RequestSizeLimit(MailSorting.MaxMailBytes + 65536)]
-    [RequestFormLimits(MultipartBodyLengthLimit = MailSorting.MaxMailBytes)]
-    public async Task<IActionResult> Import(IFormFile? file, CancellationToken ct)
+    [HttpPost, RequestSizeLimit(MailSorting.MaxBatchBytes + 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = MailSorting.MaxBatchBytes)]
+    public async Task<IActionResult> Import(List<IFormFile>? file, CancellationToken ct)
     {
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
-        if (file is null || file.Length is 0 or > MailSorting.MaxMailBytes ||
-            !Path.GetExtension(file.FileName).Equals(".eml", StringComparison.OrdinalIgnoreCase))
+        if (!ModelState.IsValid || file is not { Count: > 0 })
         {
-            TempData["Error"] = "请选择 12 MB 以内的 .eml 文件。";
+            TempData["Error"] = "请选择要导入的 .eml 文件。";
             return RedirectToAction(nameof(Index));
         }
+        if (file.Count > MailSorting.MaxBatchFiles || file.Sum(item => item.Length) > MailSorting.MaxBatchBytes)
+        {
+            TempData["Error"] = $"每批最多 {MailSorting.MaxBatchFiles} 封，文件总大小最多 {MailSorting.MaxBatchBytes / (1024 * 1024)} MB。";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var results = new List<MailImportResult>(file.Count);
+        foreach (var item in file)
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(item.FileName);
+            if (name.Length > 160) name = name[..160] + "…";
+            try
+            {
+                var id = await ImportFileAsync(item, ct);
+                results.Add(new MailImportResult(name, id, null));
+            }
+            catch (InvalidMailException ex)
+            {
+                results.Add(new MailImportResult(name, null, ex.Message));
+            }
+        }
+
+        if (results.Count == 1)
+        {
+            if (results[0].Id is { } id) return RedirectToAction(nameof(Details), new { id });
+            TempData["Error"] = results[0].Error;
+            return RedirectToAction(nameof(Index));
+        }
+        return View("ImportResults", results);
+    }
+
+    private async Task<Guid> ImportFileAsync(IFormFile file, CancellationToken ct)
+    {
+        if (file.Length is 0 or > MailSorting.MaxMailBytes ||
+            !Path.GetExtension(file.FileName).Equals(".eml", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidMailException("请选择 12 MB 以内的非空 .eml 文件。");
+
+        var bytes = new byte[(int)file.Length];
         try
         {
             await using var stream = file.OpenReadStream();
-            using var bytes = new MemoryStream((int)file.Length);
-            await stream.CopyToAsync(bytes, ct);
-            var id = await sorting.ImportAsync(bytes.ToArray(), "手动导入", Actor, null, ct);
-            return RedirectToAction(nameof(Details), new { id });
+            await stream.ReadExactlyAsync(bytes, ct);
         }
-        catch (InvalidMailException ex)
+        catch (IOException)
         {
-            TempData["Error"] = ex.Message;
-            return RedirectToAction(nameof(Index));
+            throw new InvalidMailException("文件无法完整读取，请重新选择。");
         }
+        return await sorting.ImportAsync(bytes, "手动导入", Actor, null, ct);
     }
 
     [HttpPost]
@@ -239,3 +274,4 @@ public sealed record MailSortingMailbox(int Index, string Name, string Host, str
     bool Enabled, bool HasPassword);
 
 public sealed record MailSortingMailboxes(IReadOnlyList<MailboxSettings> Managed, IReadOnlyList<MailSortingMailbox> Deployment);
+public sealed record MailImportResult(string FileName, Guid? Id, string? Error);

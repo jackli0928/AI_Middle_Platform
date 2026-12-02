@@ -6,6 +6,7 @@ namespace AiBot.Application;
 public static partial class QuoteInquiryParser
 {
     public const string PieceUnitPattern = @"(?:超高托盘|塑料托盘|木托盘|托盘|卡板|纸箱|木箱|框箱|件|箱|托|袋|桶|卷|捆|包|PCS?|CTNS?|PLTS?|PALLETS?|PIECES?|CARTONS?|BOX(?:ES)?|PKGS?|PACKAGES?|BAGS?|SACKS?|BALES?|BUNDLES?|CRATES?|CASES?|DRUMS?|ROLLS?|SKIDS?)";
+    private static readonly HashSet<string> CommonOriginAirports = ["SZX", "CAN"];
     public static bool IsCompleteInquiry(string content)
     {
         if (TrackingOperationPattern().IsMatch(content)) return false;
@@ -29,7 +30,11 @@ public static partial class QuoteInquiryParser
             var englishDestination = EnglishDestinationPattern().Matches(content);
             if (englishDestination.Count == 1)
                 fields["destination"] = englishDestination[0].Groups[1].Value.ToUpperInvariant();
+            else if (englishDestination.Count == 0 && InferLeadingDestination(content) is { } leading)
+                fields["destination"] = leading;
         }
+        if (!fields.ContainsKey("destination") && QuoteRouteResolver.Parse(content).Destination is { } routeDestination)
+            fields["destination"] = routeDestination;
 
         var totalPieces = TotalPiecePattern().Matches(content);
         var pieces = PiecePattern().Matches(content);
@@ -46,7 +51,34 @@ public static partial class QuoteInquiryParser
 
         AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content));
         AddPositiveNumber(fields, "volume", VolumePattern().Matches(content));
+        if (!fields.ContainsKey("destination") && fields.ContainsKey("piece")
+            && fields.ContainsKey("gross_weight") && fields.ContainsKey("volume")
+            && LeadingAirportDataPattern().Match(content) is { Success: true } dataHead)
+        {
+            var code = dataHead.Groups["code"].Value.ToUpperInvariant();
+            if (!CommonOriginAirports.Contains(code) && !QuoteRouteResolver.IsNonAirportToken(code)
+                && StandaloneAirportPattern().Matches(content).Cast<Match>()
+                    .Count(x => !KnownPieceUnitPattern().IsMatch(x.Value)
+                        && !QuoteRouteResolver.IsNonAirportToken(x.Value)) == 1)
+                fields["destination"] = code;
+        }
+        if (!fields.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(content) is { } inferred)
+            fields["destination"] = inferred;
         return fields;
+    }
+
+    private static string? InferLeadingDestination(string content)
+    {
+        var head = LeadingAirportCargoPattern().Match(content);
+        if (!head.Success) return null;
+        var code = head.Groups["code"].Value.ToUpperInvariant();
+        if (CommonOriginAirports.Contains(code) || QuoteRouteResolver.IsNonAirportToken(code)) return null;
+        var airports = StandaloneAirportPattern().Matches(content).Cast<Match>()
+            .Where(match => !KnownPieceUnitPattern().IsMatch(match.Value)
+                && !QuoteRouteResolver.IsNonAirportToken(match.Value))
+            .ToArray();
+        return airports.Length == 1 && WeightPattern().Matches(content).Count == 1
+            && VolumePattern().Matches(content).Count == 1 ? code : null;
     }
 
     private static void AddPositiveNumber(Dictionary<string, object> fields, string name, MatchCollection matches)
@@ -61,6 +93,18 @@ public static partial class QuoteInquiryParser
 
     [GeneratedRegex(@"(?<![A-Za-z])to\s+([A-Za-z]{3})(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex EnglishDestinationPattern();
+
+    [GeneratedRegex(@"^\s*(?<code>[A-Z]{3})(?![A-Za-z])\s+\d{1,9}\s*" + PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadingAirportCargoPattern();
+
+    [GeneratedRegex(@"^\s*(?<code>[A-Z]{3})(?![A-Za-z])\s*(?:数据|货物|这票|询价)\s*(?:增加到|改成|更新为|调整到|调整为|[:：])", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadingAirportDataPattern();
+
+    [GeneratedRegex(@"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.CultureInvariant)]
+    private static partial Regex StandaloneAirportPattern();
+
+    [GeneratedRegex(@"^" + PieceUnitPattern + @"$", RegexOptions.IgnoreCase)]
+    private static partial Regex KnownPieceUnitPattern();
 
     [GeneratedRegex(@"订阅|取消|轨迹|监控|推送|主单|运单|邮件", RegexOptions.IgnoreCase)]
     private static partial Regex TrackingOperationPattern();

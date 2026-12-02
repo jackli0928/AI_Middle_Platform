@@ -124,6 +124,9 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
             b.Property<bool>("AutoReplyEnabled").ValueGeneratedOnAdd().HasColumnType("boolean").HasDefaultValue(false);
             b.Property<string>("ReplyMode").IsRequired().ValueGeneratedOnAdd().HasMaxLength(10).HasColumnType("character varying(10)").HasDefaultValue("knowledge");
             b.Property<bool>("ReplyToGroups").ValueGeneratedOnAdd().HasColumnType("boolean").HasDefaultValue(true).HasSentinel(true);
+            b.Property<bool>("ChatFallbackEnabled").ValueGeneratedOnAdd().HasColumnType("boolean").HasDefaultValue(false);
+            b.Property<Guid?>("ChatFallbackModelId").HasColumnType("uuid");
+            b.Property<string>("ChatFallbackPrompt").IsRequired().ValueGeneratedOnAdd().HasMaxLength(2000).HasColumnType("character varying(2000)").HasDefaultValue("");
             b.Property<string>("ReplyPrompt").IsRequired().ValueGeneratedOnAdd().HasMaxLength(2000).HasColumnType("character varying(2000)").HasDefaultValue("");
             b.Property<string>("ModelPriorityJson").IsRequired().ValueGeneratedOnAdd().HasColumnType("text").HasDefaultValue("[]");
             b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone");

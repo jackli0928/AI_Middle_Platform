@@ -82,6 +82,22 @@ internal static class PostgresTests
                 && await db.AutoReplies.CountAsync(x => x.ReceivedMessageId == englishQuote.Id && x.Status == "queued") == 1
                 && !await db.TrackingCommands.AnyAsync(x => x.Id == englishQuote.Id),
                 "完整英文询价在配置轨迹模型时直接进入报价队列");
+            var standaloneDestination = new ReceivedMessage(robot.Id, robot.Name, "quote-trailing-airport", "req-trailing-airport", "sales-user", "",
+                "single", "text", "5件，200KG，1.5cbm，LEJ，请报价", "{}", null);
+            check(await repository.InsertIfNewAsync(standaloneDestination, default)
+                && await db.AutoReplies.CountAsync(x => x.ReceivedMessageId == standaloneDestination.Id && x.Status == "queued") == 1
+                && !await db.TrackingCommands.AnyAsync(x => x.Id == standaloneDestination.Id),
+                "货物数据后单一机场码的询价直接进入报价队列，不误入轨迹");
+            await db.AutoReplies.Where(x => x.ReceivedMessageId == standaloneDestination.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(y => y.Status, "skipped"));
+            var hyphenRouteMessage = new ReceivedMessage(robot.Id, robot.Name, "quote-hyphen-route", "req-hyphen-route", "sales-user", "",
+                "single", "text", "PVG-LAX\nPVG-LAX 14plts/3262kg/28.64cbm\n1.1*1.2*1.55*14", "{}", null);
+            check(await repository.InsertIfNewAsync(hyphenRouteMessage, default)
+                && await db.AutoReplies.CountAsync(x => x.ReceivedMessageId == hyphenRouteMessage.Id && x.Status == "queued") == 1
+                && !await db.TrackingCommands.AnyAsync(x => x.Id == hyphenRouteMessage.Id),
+                "连字符航线的完整询价进入报价队列，不误入轨迹");
+            await db.AutoReplies.Where(x => x.ReceivedMessageId == hyphenRouteMessage.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(y => y.Status, "skipped"));
             robot.ConfigureAutoReply(true, "quote", true, "", []); await db.SaveChangesAsync();
             var groupQuote = new ReceivedMessage(robot.Id, robot.Name, "group-quote-once", "req-group-quote", "sales-user",
                 "wr-quote-group", "group", "text", "目的地 LAX，10件，200kg，2方", "{}", null);
@@ -147,6 +163,27 @@ internal static class PostgresTests
                         && streamFrames[^1].Content == "群聊测试报价"
                         && socket.Commands.Count(x => x == "aibot_send_msg") == activeSends,
                         "群聊回调显示进度并在原消息结束报价，不额外主动发送");
+                    quoteStub.PausedDestination = "MAD";
+                    var firstParallel = "5CTN/0.3CBM/78KG 到MAD";
+                    var secondParallel = "5CTN/0.3CBM/78KG 到LHR";
+                    socket.Publish(InboxTests.Frame("same-user-mad", "group", content: firstParallel));
+                    socket.Publish(InboxTests.Frame("same-user-lhr", "group", content: secondParallel));
+                    try
+                    {
+                        await UntilAsync(() => Task.FromResult(quoteStub.Arguments.Any(x => x.GetProperty("all_content").GetString() == firstParallel)
+                            && quoteStub.Arguments.Any(x => x.GetProperty("all_content").GetString() == secondParallel)));
+                        check(true, "同一发送人的两张完整询价在首票 MCP 未返回时均已开始查价");
+                        check(await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id && x.Status == "processing"),
+                            "MCP 尚未返回时草稿保持查价中状态");
+                    }
+                    finally { quoteStub.ResumePausedQuote.TrySetResult(); }
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where (incoming.MessageId == "same-user-mad" || incoming.MessageId == "same-user-lhr") && reply.Status == "accepted"
+                        select reply.Id).CountAsync() == 2);
+                    quoteStub.PausedDestination = null;
+                    check(!await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id && x.Status == "processing"),
+                        "MCP 返回后草稿不再停留在查价中状态");
                     socket.Publish(InboxTests.Frame("group-quote-dimensions", "group", content: "目的地 LAX，2件80kg，每件尺寸60×40×50cm"));
                     await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
                         join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
@@ -187,6 +224,22 @@ internal static class PostgresTests
                         && Math.Abs(x.GetProperty("volume").GetDouble() - 0.24) < 0.000001)
                         && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id && x.Status == "quoted"),
                         "真实群聊跨消息补齐尺寸后引用本票原文查价，并持久化完成状态");
+                    var airlineInquiry = "5CTN/0.3CBM/78KG 麻烦帮看看CA,O3价格";
+                    socket.Publish(InboxTests.Frame("group-quote-airline-first", "group", content: airlineInquiry));
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "group-quote-airline-first" && reply.Status == "accepted"
+                            && reply.ReplyContent.Contains("目的地机场")
+                        select reply.Id).AnyAsync());
+                    socket.Publish(InboxTests.Frame("group-quote-airline-destination", "group", content: "FRA"));
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "group-quote-airline-destination" && reply.Status == "accepted"
+                        select reply.Id).AnyAsync());
+                    check(quoteStub.Arguments.Any(x => x.GetProperty("destination").GetString() == "FRA"
+                        && x.GetProperty("piece").GetInt32() == 5
+                        && x.GetProperty("all_content").GetString() == airlineInquiry + "\nFRA"),
+                        "群聊缺目的地后单独回复机场码即可查价并保留指定航司原文");
                     var afterSupplement = quoteStub.Arguments.Count;
                     socket.Publish(InboxTests.Frame("group-quote-new-partial", "group", content: "目的地 SFO，3件90kg"));
                     await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
@@ -252,6 +305,16 @@ internal static class PostgresTests
                             where incoming.MessageId == "group-quote-model-fallback" && reply.Attempts.Contains("模型生成未完成")
                             select reply.Id).AnyAsync(),
                         "模型响应不可用时记录原因，两个起运地通过一次 MCP 调用查价");
+                    socket.Publish(InboxTests.Frame("simple-quote-fast-path", "group", content: "5CTN/0.3CBM/78KG 到MAD"));
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "simple-quote-fast-path" && reply.Status == "accepted"
+                        select reply.Id).AnyAsync());
+                    check(await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "simple-quote-fast-path" && reply.ModelName == "报价 MCP"
+                            && !reply.Attempts.Contains("模型生成未完成")
+                        select reply.Id).AnyAsync(), "明确格式的完整询价直接查价，不等待已配置的故障模型");
                     fakeAi.Generate = _ => "{\"fields\":{\"destination\":{\"value\":\"LAX\",\"evidence\":\"洛杉矶\"}}}";
                     socket.Publish(InboxTests.Frame("group-quote-model-extract", "group", content: "发洛杉矶，2件80kg，0.3方"));
                     await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
@@ -275,6 +338,43 @@ internal static class PostgresTests
                     check(finalChunks.Length == 1 && proactiveChunks.Length > 0
                         && finalChunks[0] + string.Concat(proactiveChunks) == longQuote,
                         "超长 MCP 报价在企微分条发送完整内容，不按 4096 字节截断");
+                    quoteStub.CustomerReply = "模拟修订报价";
+                    var priorQuote = new QuoteDraft(robot.Id, "single", "", "amend-user");
+                    priorQuote.Save(JsonSerializer.Serialize(QuoteDialogue.Apply(new QuoteDialogueState(),
+                        "LAX 2PLT/100KG/1CBM", new Dictionary<string, object>()).State));
+                    priorQuote.BeginQuote(); priorQuote.Complete();
+                    db.QuoteDrafts.Add(priorQuote); await db.SaveChangesAsync();
+                    async Task<AutoReplyLog> AmendTurn(string id, string content)
+                    {
+                        var incoming = new ReceivedMessage(robot.Id, robot.Name, id, id, "amend-user", "",
+                            "single", "text", content, "{}", null);
+                        check(await repository.InsertIfNewAsync(incoming, default), "修订消息唯一入队");
+                        try
+                        {
+                            await UntilAsync(async () => await db.AutoReplies.AsNoTracking()
+                                .AnyAsync(x => x.ReceivedMessageId == incoming.Id && x.Status == "accepted"));
+                        }
+                        catch (TaskCanceledException ex)
+                        {
+                            var pending = await db.AutoReplies.AsNoTracking().SingleAsync(x => x.ReceivedMessageId == incoming.Id);
+                            throw new InvalidOperationException($"修订回合 {id} 未完成：{pending.Status}；{pending.Result}；{pending.Attempts}", ex);
+                        }
+                        return await db.AutoReplies.AsNoTracking().SingleAsync(x => x.ReceivedMessageId == incoming.Id);
+                    }
+                    var callsBeforeAmend = quoteStub.Arguments.Count;
+                    var amendment = await AmendTurn("amend-data", "MXP数据增加到3pallets/808kgs/2.6cbm");
+                    check(amendment.ReplyContent.Contains("新票") && quoteStub.Arguments.Count == callsBeforeAmend
+                        && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id
+                            && x.SenderUserId == "amend-user" && x.Status == "collecting"),
+                        "已完成报价收到结构化修订时先确认票据关系，不直接调用 MCP");
+                    var choice = await AmendTurn("amend-choice", "新票");
+                    check(choice.ReplyContent.Contains("MXP") && quoteStub.Arguments.Count == callsBeforeAmend,
+                        "只确认新票时仍需确认目的地，不提前查价");
+                    await AmendTurn("amend-destination", "MXP 是目的地");
+                    check(quoteStub.Arguments.Count == callsBeforeAmend + 1
+                        && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "MXP"
+                        && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.Id == priorQuote.Id && x.Status == "quoted"),
+                        "确认新票及目的地后只查一次 MXP，原报价保留不改写");
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
                 robot.ConfigureAutoReply(false, "knowledge", true, "", []); await db.SaveChangesAsync();
@@ -304,9 +404,11 @@ internal static class PostgresTests
                 robot.Update(robot.Name, robot.BotId, secrets.Protect("new-secret"), "", true); await db.SaveChangesAsync();
                 await UntilAsync(() => Task.FromResult(factory.Sockets.Count == 4 && gateway.GetStates().Any(x => x.State == "online")));
                 check((await gateway.SendAsync(robot.BotId, "new-secret", "single", "user", "simulated", default)).Ok, "启用和更换 Secret 后自动建立新连接");
+                var receivedHistoryCount = await db.ReceivedMessages.CountAsync(x => x.RobotId == robot.Id);
                 db.Robots.Remove(robot); await db.SaveChangesAsync();
                 await UntilAsync(() => Task.FromResult(gateway.GetStates().Count == 0));
-                check(await db.ReceivedMessages.CountAsync(x => x.RobotId == robot.Id) == 19, "删除机器人关闭连接并保留历史接收记录");
+                check(await db.ReceivedMessages.CountAsync(x => x.RobotId == robot.Id) == receivedHistoryCount,
+                    "删除机器人关闭连接并保留历史接收记录");
 
                 var trackingRobot = Robot.Create("轨迹流式验证", "test-tracking-progress", secrets.Protect("tracking-secret"), "", true);
                 trackingRobot.ConfigureTracking(Guid.NewGuid());
@@ -345,11 +447,16 @@ internal static class PostgresTests
     {
         public ConcurrentQueue<JsonElement> Arguments { get; } = new();
         public string CustomerReply { get; set; } = "群聊测试报价";
+        public string? PausedDestination { get; set; }
+        public TaskCompletionSource ResumePausedQuote { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var method = json.RootElement.GetProperty("method").GetString();
             if (method == "tools/call") Arguments.Enqueue(json.RootElement.GetProperty("params").GetProperty("arguments").Clone());
+            if (method == "tools/call" && json.RootElement.GetProperty("params").GetProperty("arguments")
+                .GetProperty("destination").GetString() == PausedDestination)
+                await ResumePausedQuote.Task.WaitAsync(ct);
             var body = method switch
             {
                 "initialize" => "{\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}",

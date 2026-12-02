@@ -11,6 +11,10 @@ public sealed class QuoteDialogueState
     public string DimensionMessage { get; set; } = "";
     public double? DeclaredVolume { get; set; }
     public bool OriginNeedsConfirmation { get; set; }
+    public bool AwaitingTicketChoice { get; set; }
+    public bool DestinationConfirmed { get; set; }
+    public Guid? PreviousQuoteId { get; set; }
+    public string TicketRelation { get; set; } = "";
 }
 
 public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Question, IReadOnlyList<Dictionary<string, object>> Calls)
@@ -30,14 +34,12 @@ public static class QuoteDialogue
     private static readonly Regex PieceEvidence = new(@"件|箱|托|(?<![A-Za-z])" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ModelPieceUnit = new(@"(?<![\d.])(?<count>\d{1,9})\s*(?<unit>[A-Za-z][A-Za-z()]{1,20})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex CargoWeight = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex CargoVolume = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:CBM|M3|M³|立方米|立方|方)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ConfirmedAirport = new(@"^\s*(?:是|对|确认|没错|就是)\s*(?<code>[A-Za-z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex BareAirportReply = new(@"^\s*(?<code>[A-Za-z]{3})\s*[。.!！]?[\s]*$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Affirmative = new(@"^\s*(?:是|对|确认|没错|正确)\s*(?:$|[，,。\s])", RegexOptions.Compiled);
     private static readonly Regex KnownPieceUnit = new(@"^" + QuoteInquiryParser.PieceUnitPattern + "$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly HashSet<string> ModelUnitKinds = ["piece", "package", "carton", "box", "pallet", "bag", "crate", "drum", "roll", "bundle"];
     private static readonly HashSet<string> NonPieceUnits = ["kg", "kgs", "g", "cbm", "m3", "cm", "mm", "m", "pcs", "psc"];
-    private static readonly HashSet<string> NonAirportTokens = ["DHL", "UPS", "EMS", "TNT", "AIR", "ETA", "ETD", "POD", "DDP", "DAP", "FOB", "CIF"];
     private static readonly Regex WeightEvidence = new(@"KGS?|公斤|千克", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex VolumeEvidence = new(@"CBM|M3|M³|立方|方", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex DateEvidence = new(@"\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}|\d{1,2}月\d{1,2}日", RegexOptions.Compiled);
@@ -50,7 +52,7 @@ public static class QuoteDialogue
             foreach (var field in modelPatch) fields.TryAdd(field.Key, field.Value);
         var route = QuoteRouteResolver.Parse(message);
         if (route.Destination is not null) fields["destination"] = route.Destination;
-        if (!fields.ContainsKey("destination") && InferTrailingDestination(message) is { } inferred)
+        if (!fields.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(message) is { } inferred)
             fields["destination"] = inferred;
         if (fields.ContainsKey("gross_weight") && fields.ContainsKey("volume")
             && UnknownPieceHints(message).Length == 1 && AirportHints(message).Length == 1) return true;
@@ -101,11 +103,23 @@ public static class QuoteDialogue
 
         var priorAirportHints = state.Fields.ContainsKey("destination") || state.CustomerMessages.Count == 0
             ? [] : AirportHints(state.CustomerMessages[^1]);
+        var hasPriorMessage = state.CustomerMessages.Count > 0;
         state.CustomerMessages.Add(message);
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
-        if (!patch.ContainsKey("destination") && InferTrailingDestination(message) is { } inferred)
+        if (!patch.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(message) is { } inferred)
             patch["destination"] = inferred;
+        if (!patch.ContainsKey("destination") && !state.Fields.ContainsKey("destination") && hasPriorMessage)
+        {
+            var reply = BareAirportReply.Match(message);
+            if (!reply.Success) reply = ConfirmedAirport.Match(message);
+            if (reply.Success)
+            {
+                var code = reply.Groups["code"].Value.ToUpperInvariant();
+                if (!QuoteRouteResolver.IsNonAirportToken(code) && !NonPieceUnits.Contains(code.ToLowerInvariant())
+                    && !KnownPieceUnit.IsMatch(code)) patch["destination"] = code;
+            }
+        }
         if (priorAirportHints.Length == 1 && !patch.ContainsKey("destination"))
         {
             var confirmation = ConfirmedAirport.Match(message);
@@ -200,22 +214,6 @@ public static class QuoteDialogue
     private static string[] AirportHints(string message) => StandaloneAirport.Matches(message).Cast<Match>()
         .Select(x => x.Groups["code"].Value).Where(x => !NonPieceUnits.Contains(x.ToLowerInvariant())
             && !KnownPieceUnit.IsMatch(x)).Distinct(StringComparer.Ordinal).ToArray();
-
-    private static string? InferTrailingDestination(string message)
-    {
-        var airports = StandaloneAirport.Matches(message).Cast<Match>()
-            .Where(x => !NonPieceUnits.Contains(x.Groups["code"].Value.ToLowerInvariant())
-                && !KnownPieceUnit.IsMatch(x.Groups["code"].Value)
-                && !NonAirportTokens.Contains(x.Groups["code"].Value)).ToArray();
-        if (airports.Length != 1) return null;
-        var weights = CargoWeight.Matches(message);
-        var volumes = CargoVolume.Matches(message);
-        if (weights.Count != 1 || volumes.Count != 1
-            || airports[0].Index < Math.Max(weights[0].Index + weights[0].Length, volumes[0].Index + volumes[0].Length)) return null;
-        var before = message[..airports[0].Index].TrimEnd();
-        if (Regex.IsMatch(before, @"(?:从|由|货在|起运地|发自)\s*$")) return null;
-        return airports[0].Groups["code"].Value;
-    }
 
     private static string[] UnknownPieceHints(string message) => ModelPieceUnit.Matches(message).Cast<Match>()
         .Where(x => !NonPieceUnits.Contains(x.Groups["unit"].Value.ToLowerInvariant())

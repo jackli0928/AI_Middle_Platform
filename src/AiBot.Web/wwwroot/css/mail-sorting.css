@@ -43,7 +43,7 @@
 .mail-review-section > summary { cursor: pointer; font-weight: 600; }
 .mail-field-group { min-width: 0; border: 0; border-top: 1px solid #dce8e0; padding: 0; margin: 16px 0 0; }
 .mail-field-group legend { padding-right: 8px; color: #435d4f; font-weight: 600; font-size: .88em; }
-.mail-field-required, .mail-required-count { color: #226049; font-size: .82em; font-weight: 600; white-space: nowrap; }
+.mail-field-required, .mail-required-count, .mail-source-priority { color: #226049; font-size: .82em; font-weight: 600; white-space: nowrap; }
 .mail-required-count.has-missing, .mail-field-needs-input .mail-field-required { color: #92461f; }
 .mail-field-needs-input input { border-color: #b98e65; }
 .mail-field-label { display: block; }
