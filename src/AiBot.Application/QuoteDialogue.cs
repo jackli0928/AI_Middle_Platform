@@ -217,6 +217,11 @@ public static class QuoteDialogue
                 : Question(state, string.Join("、", questions));
         }
 
+        var unclearConditions = QuoteCargoConditions.NeedClarification(state.CargoConditions);
+        if (unclearConditions.Length > 0)
+            return new(state, "请确认本票货物条件：" + string.Join("、", unclearConditions)
+                + "。直接回复实际情况即可；确认前不会查询运价。", []);
+
         var unrepresentable = QuoteCargoConditions.Unrepresentable(state.CargoConditions);
         if (unrepresentable.Length > 0 && !state.BaseRateApproved)
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)

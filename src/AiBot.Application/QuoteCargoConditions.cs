@@ -43,16 +43,18 @@ public static class QuoteCargoConditions
         var results = new List<QuoteCargoCondition>();
         foreach (var definition in Catalog)
         {
-            var negative = definition.Negative.Length == 0 ? Match.Empty
+            var interrogative = Regex.IsMatch(message, @"(?:是不是|算不算)\s*(?:" + definition.Positive + @")",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var negative = definition.Negative.Length == 0 || interrogative ? Match.Empty
                 : Regex.Match(message, definition.Negative, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            var positiveText = definition.Negative.Length == 0 ? message
+            var positiveText = definition.Negative.Length == 0 || interrogative ? message
                 : Regex.Replace(message, definition.Negative, " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (definition.Key == "battery")
                 positiveText = Regex.Replace(positiveText, @"无锂电|没有锂电|不含锂电|不是锂电|非锂电", " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             var positive = Regex.Match(positiveText, definition.Positive, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            var speculative = positive.Success && Regex.IsMatch(positiveText,
-                @"(?:是否|能否|可能|疑似|不确定|如果|若)\s*(?:是|为|有|含)?\s*(?:" + definition.Positive + @")|(?:" + definition.Positive + @")\s*(?:吗|么|[?？])",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var speculative = positive.Success && (interrogative || Regex.IsMatch(positiveText,
+                @"(?:是否|是不是|算不算|能否|可能|疑似|不确定|如果|若)\s*(?:是|为|有|含)?\s*(?:" + definition.Positive + @")|(?:" + definition.Positive + @")\s*(?:吗|么|[?？])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
             if (positive.Success && negative.Success)
                 results.Add(new(definition.Key, definition.Label, "conflict", message.Trim()[..Math.Min(message.Trim().Length, 120)]));
             else if (speculative)
@@ -126,10 +128,13 @@ public static class QuoteCargoConditions
             (_, definition) => definition).Where(x => x.NeedsBaseRateConsent).Select(x => x.Label)
             .Concat(active.Where(x => x.Key.StartsWith("other:", StringComparison.Ordinal)).Select(x => x.Label));
         if (mapped.Length > 1) unsupported = unsupported.Concat(["多种货型（" + string.Join("、", mapped) + "）同时存在"]);
-        return unsupported.Concat(conditions.Where(x => x.Status == "uncertain").Select(x => x.Label + "待确认"))
-            .Concat(conditions.Where(x => x.Status == "conflict").Select(x => x.Label + "描述冲突"))
-            .Distinct(StringComparer.Ordinal).ToArray();
+        return unsupported.Distinct(StringComparer.Ordinal).ToArray();
     }
+
+    public static string[] NeedClarification(IReadOnlyList<QuoteCargoCondition> conditions) =>
+        conditions.Where(x => x.Status is "uncertain" or "conflict")
+            .Select(x => x.Label + (x.Status == "conflict" ? "前后矛盾" : "尚未确认"))
+            .Distinct(StringComparer.Ordinal).ToArray();
 
     public static bool IsBaseRateApproval(string message) =>
         Regex.IsMatch(message, @"^\s*(?:确认|同意|好的|可以)?\s*(?:仅|只)查基础(?:参考)?运价\s*[。.!！]?\s*$");

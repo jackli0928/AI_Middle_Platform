@@ -231,9 +231,14 @@ internal static class AutomationTests
             "多种同时存在的货型不压成单个 MCP cargo_type");
         var uncertainBattery = QuoteDialogue.Apply(new QuoteDialogueState(),
             "LAX 2件/80kg/0.3cbm，可能带电", new Dictionary<string, object>());
-        check(!uncertainBattery.Ready && uncertainBattery.Question!.Contains("待确认")
+        check(!uncertainBattery.Ready && uncertainBattery.Question!.Contains("尚未确认")
             && !uncertainBattery.State.Fields.ContainsKey("cargo_type"),
             "可能或疑似的货物条件不当作已确认货型传给 MCP");
+        var uncertainApproval = QuoteDialogue.Apply(uncertainBattery.State, "仅查基础运价", new Dictionary<string, object>());
+        check(!uncertainApproval.Ready && uncertainApproval.Question!.Contains("请确认本票货物条件")
+            && !QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，是不是普货",
+                new Dictionary<string, object>()).Ready,
+            "基础运价许可不能绕过货物条件歧义，询问句也不能当作已确认普货");
         var removedBattery = QuoteDialogue.Apply(batteryOnly.State, "更正：不带电", new Dictionary<string, object>());
         check(removedBattery.Ready && !removedBattery.Calls[0].ContainsKey("cargo_type")
             && removedBattery.State.CargoConditions.Any(x => x.Key == "battery" && x.Status == "absent"),
