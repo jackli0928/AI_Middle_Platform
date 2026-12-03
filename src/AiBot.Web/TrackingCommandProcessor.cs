@@ -358,7 +358,12 @@ public sealed class TrackingCommandProcessor(
     private async Task ReplyAsync(TrackingCommand command, ReceivedMessage message, string status, string result, CancellationToken ct)
     {
         await CompleteAsync(command, status, result, ct);
-        await robots.ReplyAsync(message, AutoReplyService.LimitUtf8(result, 4096), "轨迹业务", ct);
+        var delivered = await robots.ReplyAsync(message, AutoReplyService.LimitUtf8(result, 4096), "轨迹业务", ct);
+        if (delivered.Ok && status is "succeeded" or "partial" or "failed" && result.Length is > 0 and <= 65536)
+        {
+            db.BusinessResults.Add(new BusinessResult(message, "tracking", result));
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     private Task CompleteAsync(TrackingCommand command, string status, string result, CancellationToken ct)

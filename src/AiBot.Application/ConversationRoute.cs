@@ -52,7 +52,7 @@ public static class ConversationRoute
         if (json.RootElement.ValueKind != JsonValueKind.Object
             || !json.RootElement.TryGetProperty("route", out var route)
             || route.ValueKind != JsonValueKind.String
-            || route.GetString() is not ("quote" or "chat" or "clarify"))
+            || route.GetString() is not ("quote" or "chat" or "clarify" or "result"))
             throw new JsonException("消息意图格式无效。");
         return route.GetString()!;
     }

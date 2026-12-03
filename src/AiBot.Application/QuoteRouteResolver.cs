@@ -60,7 +60,8 @@ public static class QuoteRouteResolver
     public static string? InferTrailingDestination(string message)
     {
         var airports = StandaloneAirport.Matches(message).Cast<Match>()
-            .Where(x => !KnownPieceUnit.IsMatch(x.Groups["code"].Value)
+            .Where(x => (x.Index == 0 || !char.IsDigit(message[x.Index - 1]))
+                && !KnownPieceUnit.IsMatch(x.Groups["code"].Value)
                 && !NonAirportTokens.Contains(x.Groups["code"].Value)).ToArray();
         if (airports.Length != 1) return null;
         var weights = CargoWeight.Matches(message);

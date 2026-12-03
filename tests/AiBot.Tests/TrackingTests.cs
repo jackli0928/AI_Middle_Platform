@@ -63,6 +63,9 @@ internal static class TrackingTests
         var subscribed = await ProcessAsync($"就用 {email}", new("subscribe", [awb], [email], [TrackingIntent.Track]));
         check(subscribed.Status == "succeeded" && handler.Requests.Single() == ("subscribeInfos", awb, "订阅", "轨迹跟踪", email),
             "补充邮箱后使用会话中的主单调用订阅 API");
+        check(await db.BusinessResults.AsNoTracking().AnyAsync(x => x.SourceMessageId == subscribed.Id
+            && x.Kind == "tracking" && x.Content.Contains("订阅成功")),
+            "轨迹业务结果直接发送后保存到同一会话的结果快照");
         var exception = await ProcessAsync("这票出异常的话，也发到这个邮箱",
             new("subscribe", [awb], [email], [TrackingIntent.Exception]));
         check(exception.Status == "succeeded" && handler.Requests.Last().Type == "异常监控", "相同主单可独立开启异常监控");

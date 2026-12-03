@@ -31,7 +31,9 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
             """, ct);
         if (count == 1 && m.MessageType == "text")
         {
-            var directQuote = QuoteInquiryParser.IsCompleteInquiry(m.Content);
+            var directQuote = QuoteInquiryParser.IsCompleteInquiry(m.Content)
+                || QuoteIntent.IsExplicitNewInquiry(m.Content);
+            var resultFollowup = BusinessResultConversation.IsFollowup(m.Content);
             if (m.ChatType == "single" && MessageSender.IsHuman(m))
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO ai_bot.tracking_commands ("Id", "RobotId", "SenderUserId", "Status", "Result", "Intent", "CreatedAt")
@@ -39,6 +41,13 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
                     FROM ai_bot.robots r
                     WHERE r."Id" = {m.RobotId} AND r."Enabled" AND r."TrackingModelId" IS NOT NULL
                         AND NOT ({directQuote} AND r."AutoReplyEnabled" AND r."ReplyMode" = 'quote')
+                        AND NOT ({resultFollowup} AND r."AutoReplyEnabled" AND r."ReplyMode" = 'quote'
+                            AND r."ChatFallbackEnabled" AND EXISTS (
+                            SELECT 1 FROM ai_bot.business_results b
+                            WHERE b."RobotId" = r."Id" AND b."ChatType" = {m.ChatType}
+                                AND b."ChatId" = {m.ChatId} AND b."SenderUserId" = {m.SenderUserId}
+                                AND b."CreatedAt" > {m.ReceivedAt.AddHours(-24)}
+                                AND b."CreatedAt" < {m.ReceivedAt}))
                         AND NOT (r."AutoReplyEnabled" AND r."ReplyMode" = 'quote' AND EXISTS (
                             SELECT 1 FROM ai_bot.quote_drafts q
                             WHERE q."RobotId" = r."Id" AND q."ChatType" = {m.ChatType}

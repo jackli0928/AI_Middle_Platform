@@ -370,11 +370,71 @@ internal static class PostgresTests
                     var choice = await AmendTurn("amend-choice", "新票");
                     check(choice.ReplyContent.Contains("MXP") && quoteStub.Arguments.Count == callsBeforeAmend,
                         "只确认新票时仍需确认目的地，不提前查价");
-                    await AmendTurn("amend-destination", "MXP 是目的地");
+                    var completedAmendment = await AmendTurn("amend-destination", "MXP 是目的地");
                     check(quoteStub.Arguments.Count == callsBeforeAmend + 1
                         && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "MXP"
                         && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.Id == priorQuote.Id && x.Status == "quoted"),
                         "确认新票及目的地后只查一次 MXP，原报价保留不改写");
+                    var snapshot = await db.BusinessResults.AsNoTracking()
+                        .SingleAsync(x => x.SourceMessageId == completedAmendment.ReceivedMessageId);
+                    check(snapshot.Kind == "quote" && snapshot.Content == "模拟修订报价"
+                        && snapshot.DataJson.Contains("quoted", StringComparison.Ordinal),
+                        "API 原始结果与直接发送的报价归属同一业务快照");
+                    robot.ConfigureChatFallback(true, quoteModel.Id, ""); await db.SaveChangesAsync();
+                    fakeAi.Generate = _ => "这是基于已返回报价的精简说明。";
+                    var callsBeforeFollowup = quoteStub.Arguments.Count;
+                    var firstFollowup = await AmendTurn("amend-followup-1", "把刚才的报价精简一下");
+                    check(firstFollowup.Mode == "ai" && firstFollowup.ReferencedResultId == snapshot.Id
+                        && fakeAi.Prompts.Last().Contains("模拟修订报价", StringComparison.Ordinal)
+                        && quoteStub.Arguments.Count == callsBeforeFollowup
+                        && !await db.TrackingCommands.AsNoTracking().AnyAsync(x => x.Id == firstFollowup.ReceivedMessageId),
+                        "报价后追问读取同一会话的 API 结果，由模型回复且不重复查价或误入轨迹");
+                    var secondFollowup = await AmendTurn("amend-followup-2", "那只看 MXP 的呢");
+                    check(secondFollowup.ReferencedResultId == snapshot.Id
+                        && quoteStub.Arguments.Count == callsBeforeFollowup,
+                        "连续追问保持业务结果引用，不重复调用 MCP");
+                    const string ordInquiry = "ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
+                    var newQuote = await AmendTurn("amend-ord-new", ordInquiry);
+                    check(newQuote.Mode == "quote" && quoteStub.Arguments.Count == callsBeforeFollowup + 1
+                        && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "ORD"
+                        && quoteStub.Arguments.Last().GetProperty("all_content").GetString() == ordInquiry,
+                        "已讨论旧结果后，紧凑 ORD 数据开启独立新询价而非沿用 MXP 对话");
+                    var ordResult = await db.BusinessResults.AsNoTracking()
+                        .SingleAsync(x => x.SourceMessageId == newQuote.ReceivedMessageId);
+                    var ordFollowup = await AmendTurn("amend-ord-followup", "这次报价按起运地精简");
+                    check(ordFollowup.ReferencedResultId == ordResult.Id
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
+                        "新询价完成后，后续追问自动引用新结果");
+                    var pendingRevision = await AmendTurn("amend-pending-second", "MXP数据增加到3pallets/808kgs/2.6cbm");
+                    check(pendingRevision.ReplyContent.Contains("新票")
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
+                        "上一票修改关系未确认时继续等待，不误查价");
+                    const string freshInquiry = "FRA 2/200/1.5，请报价";
+                    var freshQuote = await AmendTurn("amend-fresh-fra", freshInquiry);
+                    check(freshQuote.Mode == "quote" && quoteStub.Arguments.Count == callsBeforeFollowup + 2
+                        && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "FRA"
+                        && quoteStub.Arguments.Last().GetProperty("all_content").GetString() == freshInquiry,
+                        "等待旧票确认期间，独立完整新询价覆盖待确认状态");
+                    robot.ConfigureTracking(null); await db.SaveChangesAsync();
+                    var otherSender = new ReceivedMessage(robot.Id, robot.Name, "amend-followup-other", "amend-followup-other",
+                        "another-user", "", "single", "text", "把刚才的报价精简一下", "{}", null);
+                    check(await repository.InsertIfNewAsync(otherSender, default), "另一发送人的结果追问独立入队");
+                    await UntilAsync(async () => await db.AutoReplies.AsNoTracking()
+                        .AnyAsync(x => x.ReceivedMessageId == otherSender.Id && x.Status == "accepted"));
+                    var isolated = await db.AutoReplies.AsNoTracking().SingleAsync(x => x.ReceivedMessageId == otherSender.Id);
+                    check(isolated.ReferencedResultId is null && isolated.ReplyContent.Contains("没有找到", StringComparison.Ordinal)
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 2,
+                        "不同发送人不能读取同一会话的报价快照");
+                    const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
+                    var routeQuote = await AmendTurn("amend-szx-ord", szxOrdInquiry);
+                    var routeArguments = quoteStub.Arguments.Last();
+                    check(routeQuote.Mode == "quote" && routeArguments.GetProperty("origin").GetString() == "SZX"
+                        && routeArguments.GetProperty("destination").GetString() == "ORD"
+                        && routeArguments.GetProperty("piece").GetInt32() == 4
+                        && routeArguments.GetProperty("gross_weight").GetDouble() == 4811
+                        && Math.Abs(routeArguments.GetProperty("volume").GetDouble() - 4.02) < 0.000001
+                        && routeArguments.GetProperty("all_content").GetString() == szxOrdInquiry,
+                        "SZX-ORD 紧凑新询价绕开旧结果对话并完整调用报价 MCP");
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
                 robot.ConfigureAutoReply(false, "knowledge", true, "", []); await db.SaveChangesAsync();

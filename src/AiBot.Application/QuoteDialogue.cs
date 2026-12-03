@@ -28,6 +28,7 @@ public static class QuoteDialogue
     private static readonly HashSet<string> TextFields = ["origin", "destination", "cargo_type", "server_type", "packing", "customs", "delivery_time"];
     private static readonly HashSet<string> NumericFields = ["piece", "gross_weight", "volume"];
     private static readonly Regex NewTicket = new(@"新询价|另一票|另外一票|重新询价|新的一票", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    public static bool IsExplicitNewTicket(string message) => NewTicket.IsMatch(message);
     private static readonly Regex Dimensions = new(@"尺寸|规格|长\s*\d.{0,20}宽\s*\d|\d\s*[x×*]\s*\d", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex TwoOrigins = new(@"深圳\s*[/／,，或和、]\s*广州|广州\s*[/／,，或和、]\s*深圳|SZX\s*[/／,，或和、]\s*CAN|CAN\s*[/／,，或和、]\s*SZX", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex AirportOriginList = new(@"(?<![A-Za-z])(?<list>[A-Za-z]{3}(?:\s*[,，/／、]\s*[A-Za-z]{3}){1,4})\s+to\s+[A-Za-z]{3}(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -46,7 +47,7 @@ public static class QuoteDialogue
 
     public static bool StartsNewTicket(string message, QuoteDialogueState? existing, IReadOnlyDictionary<string, object>? modelPatch = null)
     {
-        if (existing is null || NewTicket.IsMatch(message)) return true;
+        if (existing is null || IsExplicitNewTicket(message)) return true;
         var fields = QuoteInquiryParser.Parse(message);
         if (modelPatch is not null)
             foreach (var field in modelPatch) fields.TryAdd(field.Key, field.Value);

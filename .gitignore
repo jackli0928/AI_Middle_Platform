@@ -7,3 +7,4 @@ artifacts/
 **/App_Data/
 *.user
 *.log
+.dotnet-cli/

@@ -116,6 +116,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         var submitted = false;
         var answer = "";
         var extraAnswers = new List<string>();
+        var rawQuoteResults = new List<JsonElement>();
+        var businessReply = "";
         var priceResolved = false;
         var stage = "load";
         var extractionNotes = new List<string>();
@@ -133,8 +135,12 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 && x.UpdatedAt > DateTimeOffset.UtcNow.AddHours(-24))
                 .OrderByDescending(x => x.UpdatedAt).ToListAsync(ct);
             var openDraft = openDrafts.FirstOrDefault();
+            var freshCompleteInquiry = QuoteInquiryParser.IsCompleteInquiry(message.Content)
+                && !ConversationRoute.IsAmendment(message.Content)
+                || QuoteDialogue.IsExplicitNewTicket(message.Content);
             var awaitingTicketChoice = openDraft is not null
-                && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingTicketChoice == true;
+                && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingTicketChoice == true
+                && !freshCompleteInquiry;
             var exitingQuote = robot.ChatFallbackEnabled && openDraft is not null && ConversationRoute.IsExit(message.Content);
             if (exitingQuote)
             {
@@ -144,12 +150,12 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             }
             var route = exitingQuote ? "chat" : awaitingTicketChoice ? "quote"
                 : await DecideRouteAsync(scope, db, robot, message, openDraft is not null, ct);
-            if (route == "chat" && openDraft is not null)
+            if (route is "chat" or "result" && openDraft is not null)
             {
                 foreach (var draftToClose in openDrafts) draftToClose.Supersede();
                 await db.SaveChangesAsync(ct);
             }
-            if (route is "chat" or "clarify")
+            if (route is "chat" or "clarify" or "result")
             {
                 try { await ProcessChatAsync(scope, db, log, robot, message, route, exitingQuote, ct); }
                 finally { prepared.TrySetResult(); }
@@ -165,19 +171,21 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 .OrderByDescending(x => x.UpdatedAt).ToListAsync(ct);
             var previous = open.FirstOrDefault(x => DateTimeOffset.UtcNow - x.UpdatedAt < TimeSpan.FromHours(24));
             var priorState = previous is null ? null : JsonSerializer.Deserialize<QuoteDialogueState>(previous.StateJson);
-            var pendingChoice = priorState?.AwaitingTicketChoice == true;
+            var pendingChoice = priorState?.AwaitingTicketChoice == true
+                && !((QuoteInquiryParser.IsCompleteInquiry(message.Content)
+                    && !ConversationRoute.IsAmendment(message.Content))
+                    || QuoteDialogue.IsExplicitNewTicket(message.Content));
             var ticketChoice = pendingChoice ? ConversationRoute.TicketChoice(message.Content) : null;
             var modelPatch = new Dictionary<string, object>();
             var models = pendingChoice ? [] : await db.AiModels.AsNoTracking().Where(x => x.Enabled).ToListAsync(ct);
-            foreach (var modelId in pendingChoice || CanSkipModel(message.Content)
-                || QuoteIntent.IsStructuredCargo(message.Content) ? [] : robot.GetModelPriority())
+            foreach (var modelId in pendingChoice || CanSkipModel(message.Content) ? [] : robot.GetModelPriority())
             {
                 var model = models.FirstOrDefault(x => x.Id == modelId);
                 if (model is null) continue;
                 try
                 {
                     var extraction = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、server_type、packing、customs、delivery_time。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。", message.Content, ct);
+                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、server_type、packing、customs、delivery_time。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；机场码可能出现在货物数据前后或独立一行，请结合上下文判断角色，不能只凭固定顺序或标点推断。城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。", message.Content, ct);
                     modelPatch = QuoteDialogue.ParseModelPatch(extraction, message.Content);
                     break;
                 }
@@ -258,7 +266,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     try
                     {
                         QuoteMcpDiagnostics? diagnostic = null;
-                        results.Add(await mcp.QuoteAsync(arguments.RootElement, ct, value => diagnostic = value));
+                        results.Add(await mcp.QuoteAsync(arguments.RootElement, ct,
+                            value => diagnostic = value, raw => rawQuoteResults.Add(JsonSerializer.SerializeToElement(
+                                new { request = call, response = JsonSerializer.Deserialize<JsonElement>(raw) }))));
                         completedRoutes++;
                         if (diagnostic is not null)
                         {
@@ -281,6 +291,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 }
                 foreach (var routeReply in results)
                     extraAnswers.AddRange(QuoteReplySegments.Split(routeReply, 4096));
+                businessReply = string.Join("\n\n", results);
                 answer = extraAnswers[0];
                 extraAnswers.RemoveAt(0);
                 priceResolved = completedRoutes > 0;
@@ -327,6 +338,12 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             log.Complete(overallStatus, priceResolved ? "报价 MCP" : "询价补充",
                 answer, extraAnswers.Count == 0 ? result.Message : $"分 {extraAnswers.Count + 1} 条回复；发送状态：{overallStatus}。",
                 string.Join("\n", extractionNotes));
+            if (priceResolved && overallStatus == "accepted" && businessReply.Length is > 0 and <= 65536)
+            {
+                var data = JsonSerializer.Serialize(rawQuoteResults);
+                if (data.Length <= 131072)
+                    db.BusinessResults.Add(new BusinessResult(message, "quote", businessReply, data));
+            }
         }
         catch (Exception ex)
         {
@@ -379,7 +396,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
     {
         if (!robot.ChatFallbackEnabled || robot.ChatFallbackModelId is null) return "quote";
         if (QuoteIntent.IsStructuredCargo(message.Content) || QuoteInquiryParser.IsCompleteInquiry(message.Content)) return "quote";
+        if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
         if (hasOpenQuote && ConversationRoute.IsQuoteFollowup(message.Content)) return "quote";
+        if (!hasOpenQuote && BusinessResultConversation.IsFollowup(message.Content)) return "result";
         if (!hasOpenQuote && !QuoteIntent.IsInquiry(message.Content)) return "chat";
         var model = await db.AiModels.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.ChatFallbackModelId
             && x.Enabled && x.ProtectedApiKey != "", ct);
@@ -389,7 +408,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             var answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|chat|clarify\"}。明确要求查询实际运价或补充当前报价条件选 quote；询问机器人能力、解释概念、换话题或普通交流选 chat；业务目的不清楚选 clarify。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
+                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|chat|result|clarify\"}。明确要求查询实际运价或补充当前报价条件选 quote；基于已经回复的业务结果要求解释、筛选、比较或改写选 result；普通交流选 chat；业务目的不清楚选 clarify。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
                     + (hasOpenQuote ? "是" : "否"),
                 message.Content, deadline.Token);
             var route = ConversationRoute.Parse(answer);
@@ -397,7 +416,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         }
         catch (Exception ex) when (ex is AiCompletionException or JsonException or OperationCanceledException
             or System.Security.Cryptography.CryptographicException)
-        { return hasOpenQuote || QuoteIntent.IsInquiry(message.Content) ? "quote" : "chat"; }
+        { return BusinessResultConversation.IsFollowup(message.Content) ? "result"
+            : hasOpenQuote || QuoteIntent.IsInquiry(message.Content) ? "quote" : "chat"; }
     }
 
     private async Task ProcessChatAsync(IServiceScope scope, BotDbContext db, AutoReplyLog log,
@@ -428,12 +448,58 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     && previousMessage.ReceivedAt < message.ReceivedAt
                     && previousMessage.ReceivedAt > message.ReceivedAt.AddHours(-24)
                 orderby previousMessage.ReceivedAt descending
-                select new { previousMessage.Content, previousLog.ReplyContent })
+                select new { previousMessage.Content, previousMessage.ReceivedAt,
+                    previousLog.ReplyContent, previousLog.ReferencedResultId })
                 .Take(6).ToListAsync(deadline.Token);
+            var results = await db.BusinessResults.AsNoTracking()
+                .Where(x => x.RobotId == robot.Id && x.ChatType == message.ChatType && x.ChatId == message.ChatId
+                    && x.SenderUserId == message.SenderUserId && x.CreatedAt < message.ReceivedAt
+                    && x.CreatedAt > message.ReceivedAt.AddHours(-24))
+                .OrderByDescending(x => x.CreatedAt).Take(8).ToListAsync(deadline.Token);
+            var latestResult = results.FirstOrDefault();
+            var useResult = route == "result" || BusinessResultConversation.IsFollowup(message.Content)
+                || previous.FirstOrDefault()?.ReferencedResultId is not null
+                || latestResult is not null && latestResult.CreatedAt > message.ReceivedAt.AddMinutes(-30)
+                    && (previous.Count == 0 || latestResult.CreatedAt > previous[0].ReceivedAt);
+            BusinessResult? referenced = null;
+            if (useResult)
+            {
+                var requestedKind = message.Content.Contains("报价", StringComparison.Ordinal)
+                    || message.Content.Contains("运价", StringComparison.Ordinal) ? "quote"
+                    : message.Content.Contains("轨迹", StringComparison.Ordinal)
+                        || message.Content.Contains("节点", StringComparison.Ordinal)
+                        || message.Content.Contains("主单", StringComparison.Ordinal)
+                        || message.Content.Contains("订阅", StringComparison.Ordinal) ? "tracking" : null;
+                var candidates = requestedKind is null ? results : results.Where(x => x.Kind == requestedKind).ToList();
+                var priorId = previous.FirstOrDefault()?.ReferencedResultId;
+                var identifiers = Regex.Matches(message.Content, @"(?<!\d)\d{3}-\d{8}(?!\d)|(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")
+                    .Select(x => x.Value).Where(x => x is not ("API" or "MCP" or "CNY" or "KGS" or "CBM"))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                var matching = identifiers.Length == 0 ? candidates
+                    : candidates.Where(x => identifiers.All(code => x.Content.Contains(code, StringComparison.OrdinalIgnoreCase)
+                        || x.DataJson.Contains(code, StringComparison.OrdinalIgnoreCase))).ToList();
+                referenced = Regex.IsMatch(message.Content, "前一份|上一份|前一条|上一个结果")
+                    ? matching.Skip(1).FirstOrDefault()
+                    : matching.FirstOrDefault(x => x.Id == priorId
+                        && x.CreatedAt >= (latestResult?.CreatedAt ?? x.CreatedAt))
+                        ?? matching.FirstOrDefault();
+                if (referenced is not null)
+                {
+                    log.ReferenceResult(referenced.Id);
+                    prompt += BusinessResultConversation.ModelContext(referenced.Kind, referenced.CreatedAt,
+                        referenced.Content, referenced.DataJson);
+                    if (Regex.IsMatch(message.Content, "比较|对比|两份|两个(?:报价|结果|方案)")
+                        && candidates.FirstOrDefault(x => x.Id != referenced.Id) is { } other)
+                        prompt += BusinessResultConversation.ModelContext(other.Kind, other.CreatedAt,
+                            other.Content, other.DataJson);
+                }
+            }
             var conversation = ChatConversation.CreateTurns(previous.AsEnumerable().Reverse()
                 .Select(x => (x.Content, x.ReplyContent)), message.Content);
-            answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>()
-                .CompleteConversationAsync(model, prompt, conversation, deadline.Token);
+            answer = route == "result" && referenced is null
+                ? "当前会话没有找到可引用的业务结果，请重新查询后告诉我想如何处理结果。"
+                : await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>()
+                    .CompleteConversationAsync(model, prompt, conversation, deadline.Token);
             if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException("模型未返回有效文本。");
             answer = AutoReplyService.LimitUtf8(answer, 4096);
             var current = await db.Robots.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.Id, deadline.Token);

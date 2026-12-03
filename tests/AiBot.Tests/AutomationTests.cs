@@ -23,6 +23,36 @@ internal static class AutomationTests
             && Math.Abs((double)mxpFields["volume"] - 2.6) < 0.000001
             && QuoteIntent.IsStructuredCargo("MXP数据增加到3pallets/808kgs/2.6cbm")
             && !QuoteIntent.IsStructuredCargo("你好，MXP 怎么样？"), "紧贴中文的机场码与货物字段优先识别为询价候选");
+        const string ordInquiry = "ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
+        var ordFields = QuoteInquiryParser.Parse(ordInquiry);
+        check(QuoteInquiryParser.IsCompleteInquiry(ordInquiry)
+            && QuoteIntent.IsStructuredCargo(ordInquiry)
+            && QuoteIntent.IsExplicitNewInquiry(ordInquiry)
+            && !QuoteIntent.IsExplicitNewInquiry("帮我解释刚才的报价")
+            && !QuoteIntent.IsExplicitNewInquiry("请报价刚才那票怎么选")
+            && (string)ordFields["destination"] == "ORD"
+            && (int)ordFields["piece"] == 4
+            && (double)ordFields["gross_weight"] == 4811
+            && Math.Abs((double)ordFields["volume"] - 4.02) < 0.000001
+            && !QuoteInquiryParser.IsCompleteInquiry("刚才 ORD 4/4811/4.02 那条报价怎么样？")
+            && !QuoteInquiryParser.IsCompleteInquiry("ORD 4/4811/4.02 那条报价怎么样？")
+            && !QuoteInquiryParser.IsCompleteInquiry("刚才那票目的地 ORD，4件，4811kg，4.02方，报价怎么选"),
+            "紧凑件数重量体积格式是新询价，引用旧结果的问句不误识别");
+        var ordStep = QuoteDialogue.Apply(new QuoteDialogueState(), ordInquiry, new Dictionary<string, object>());
+        check(ordStep.Ready && (string)ordStep.Calls[0]["destination"] == "ORD"
+            && (int)ordStep.Calls[0]["piece"] == 4,
+            "紧凑新询价进入独立报价草稿并生成 ORD 查询参数");
+        const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
+        var szxOrdStep = QuoteDialogue.Apply(new QuoteDialogueState(), szxOrdInquiry, new Dictionary<string, object>());
+        check(QuoteInquiryParser.IsCompleteInquiry(szxOrdInquiry)
+            && QuoteIntent.IsStructuredCargo(szxOrdInquiry)
+            && szxOrdStep.Ready
+            && (string)szxOrdStep.Calls[0]["origin"] == "SZX"
+            && (string)szxOrdStep.Calls[0]["destination"] == "ORD"
+            && (int)szxOrdStep.Calls[0]["piece"] == 4
+            && (double)szxOrdStep.Calls[0]["gross_weight"] == 4811
+            && Math.Abs((double)szxOrdStep.Calls[0]["volume"] - 4.02) < 0.000001,
+            "起运地-目的地航线与无单位紧凑货物数据共同进入报价查询");
         var roleTurns = ChatConversation.CreateTurns([("你好", "你好！"), ("我叫什么？", "你还没有告诉我名字。")], "继续聊");
         check(roleTurns.Count == 5 && roleTurns[0] == new ChatTurn("user", "你好")
             && roleTurns[1] == new ChatTurn("assistant", "你好！")
@@ -30,12 +60,20 @@ internal static class AutomationTests
             && roleTurns[^1] == new ChatTurn("user", "继续聊"), "多轮对话使用正式角色消息顺序");
         check(ConversationRoute.Parse("{\"route\":\"chat\"}") == "chat"
             && ConversationRoute.Parse("{\"route\":\"quote\"}") == "quote"
+            && ConversationRoute.Parse("{\"route\":\"result\"}") == "result"
             && ConversationRoute.Parse("```json\n{\"route\":\"clarify\"}\n```") == "clarify"
             && ConversationRoute.IsExit("换个话题") && ConversationRoute.IsExit("取消这票报价")
             && ConversationRoute.IsExit("先停止这个询价")
             && !ConversationRoute.IsExit("取消订阅") && ConversationRoute.IsQuoteFollowup("2方")
             && ConversationRoute.IsQuoteFollowup("改成3件") && !ConversationRoute.IsQuoteFollowup("周末聊聊电影"),
             "业务意图与报价会话退出及补充信息分离");
+        check(BusinessResultConversation.IsFollowup("把刚才的报价精简一下")
+            && BusinessResultConversation.IsFollowup("那只看 MXP 的呢")
+            && !BusinessResultConversation.IsFollowup("那就取消订阅")
+            && !BusinessResultConversation.IsFollowup("重新查询最新运价")
+            && !BusinessResultConversation.IsFollowup("为什么天空是蓝色的")
+            && !BusinessResultConversation.IsFollowup("总结今天的工作"),
+            "结果追问与新的业务操作保持不同路由");
         var pendingTicket = QuoteDialogue.Apply(new QuoteDialogueState(), "MXP数据增加到3pallets/808kgs/2.6cbm", new Dictionary<string, object>());
         pendingTicket.State.AwaitingTicketChoice = true;
         check(pendingTicket.Ready && ConversationRoute.IsAmendment("MXP数据增加到3pallets/808kgs/2.6cbm")
@@ -158,6 +196,20 @@ internal static class AutomationTests
         check(ctnStep.Ready && ctnStep.Calls[0]["destination"].Equals("FMO")
             && ctnStep.Calls[0]["piece"].Equals(97),
             "单一前置机场码加完整货物数据可直接识别目的地和件数");
+        var jfkInquiry = "JFK，4PKGS/590KGS/3.867CBM\n181.8x112x85CMX2,\n307X22X30CM X2., 电子卡内置锂电池";
+        var jfkWithoutModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, new Dictionary<string, object>());
+        var jfkPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"JFK\",\"evidence\":\"JFK\"}}}", jfkInquiry);
+        var jfkWithModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, jfkPatch);
+        check(jfkWithoutModel.Ready && (string)jfkWithoutModel.Calls[0]["destination"] == "JFK"
+            && QuoteInquiryParser.IsCompleteInquiry(jfkInquiry)
+            && jfkWithModel.Ready && (string)jfkWithModel.Calls[0]["destination"] == "JFK"
+            && (int)jfkWithModel.Calls[0]["piece"] == 4,
+            "只有一个机场码的完整询价可直接识别目的地，模型字段仍可补充");
+        check((string)QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM。JFK 电子卡内置锂电池")["destination"] == "JFK"
+            && !QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM 从JFK发").ContainsKey("destination")
+            && !QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM JFK LHR").ContainsKey("destination")
+            && !QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM 125PSC").ContainsKey("destination"),
+            "唯一机场码识别不依赖位置，明确起运地、多机场和包装缩写不推断");
         check(QuoteDialogue.Apply(new QuoteDialogueState(), "FMO 97 CTN / 1260 KG / 10.49 CBM，28日ready",
                 new Dictionary<string, object>()).Ready
             && QuoteInquiryParser.IsCompleteInquiry("FMO 97 CTN / 1260 KG / 10.49 CBM，28日ready"),

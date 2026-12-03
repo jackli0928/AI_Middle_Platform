@@ -82,9 +82,25 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
             b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid"); b.Property<Guid>("ReceivedMessageId").HasColumnType("uuid"); b.Property<Guid>("RobotId").HasColumnType("uuid");
             b.Property<string>("Mode").IsRequired().HasMaxLength(10).HasColumnType("character varying(10)"); b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
             b.Property<string>("ModelName").IsRequired().HasMaxLength(150).HasColumnType("character varying(150)"); b.Property<string>("ReplyContent").IsRequired().HasMaxLength(4096).HasColumnType("character varying(4096)");
+            b.Property<Guid?>("ReferencedResultId").HasColumnType("uuid");
             b.Property<string>("Result").IsRequired().HasMaxLength(2048).HasColumnType("character varying(2048)"); b.Property<string>("Attempts").IsRequired().HasMaxLength(4000).HasColumnType("character varying(4000)");
             b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone"); b.Property<DateTimeOffset?>("CompletedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.HasIndex("ReceivedMessageId").IsUnique(); b.HasIndex("RobotId"); b.ToTable("auto_reply_logs", "ai_bot");
+        });
+        modelBuilder.Entity("AiBot.Domain.BusinessResult", b => {
+            b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+            b.Property<Guid>("SourceMessageId").HasColumnType("uuid");
+            b.Property<Guid>("RobotId").HasColumnType("uuid");
+            b.Property<string>("ChatType").IsRequired().HasMaxLength(10).HasColumnType("character varying(10)");
+            b.Property<string>("ChatId").IsRequired().HasMaxLength(256).HasColumnType("character varying(256)");
+            b.Property<string>("SenderUserId").IsRequired().HasMaxLength(256).HasColumnType("character varying(256)");
+            b.Property<string>("Kind").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+            b.Property<string>("Content").IsRequired().HasColumnType("text");
+            b.Property<string>("DataJson").IsRequired().HasColumnType("text");
+            b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone");
+            b.HasKey("Id"); b.HasIndex("SourceMessageId").IsUnique();
+            b.HasIndex("RobotId", "ChatType", "ChatId", "SenderUserId", "CreatedAt");
+            b.ToTable("business_results", "ai_bot");
         });
         modelBuilder.Entity("AiBot.Domain.QuoteDraft", b => {
             b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid"); b.Property<Guid>("RobotId").HasColumnType("uuid");

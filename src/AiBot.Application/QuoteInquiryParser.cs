@@ -10,6 +10,7 @@ public static partial class QuoteInquiryParser
     public static bool IsCompleteInquiry(string content)
     {
         if (TrackingOperationPattern().IsMatch(content)) return false;
+        if (BusinessResultConversation.IsFollowup(content) && !QuoteIntent.IsExplicitNewInquiry(content)) return false;
         var fields = Parse(content);
         return fields.ContainsKey("destination") && fields.ContainsKey("piece")
             && fields.ContainsKey("gross_weight") && fields.ContainsKey("volume");
@@ -51,6 +52,26 @@ public static partial class QuoteInquiryParser
 
         AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content));
         AddPositiveNumber(fields, "volume", VolumePattern().Matches(content));
+        var compact = PriorReferencePattern().IsMatch(content) && !QuoteIntent.IsExplicitNewInquiry(content)
+            ? null : CompactCargoPattern().Match(content);
+        if (compact is { Success: true } && int.TryParse(compact.Groups["pieces"].Value, out var compactPieces)
+            && double.TryParse(compact.Groups["weight"].Value, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var compactWeight)
+            && double.TryParse(compact.Groups["volume"].Value, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var compactVolume)
+            && compactPieces > 0 && compactWeight > 0 && compactVolume > 0)
+        {
+            fields.TryAdd("piece", compactPieces);
+            fields.TryAdd("gross_weight", compactWeight);
+            fields.TryAdd("volume", compactVolume);
+            var code = compact.Groups["code"].Value.ToUpperInvariant();
+            if (!fields.ContainsKey("destination") && !CommonOriginAirports.Contains(code)
+                && !QuoteRouteResolver.IsNonAirportToken(code)
+                && StandaloneAirportPattern().Matches(content).Cast<Match>()
+                    .Count(x => !KnownPieceUnitPattern().IsMatch(x.Value)
+                        && !QuoteRouteResolver.IsNonAirportToken(x.Value)) == 1)
+                fields["destination"] = code;
+        }
         if (!fields.ContainsKey("destination") && fields.ContainsKey("piece")
             && fields.ContainsKey("gross_weight") && fields.ContainsKey("volume")
             && LeadingAirportDataPattern().Match(content) is { Success: true } dataHead)
@@ -64,7 +85,25 @@ public static partial class QuoteInquiryParser
         }
         if (!fields.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(content) is { } inferred)
             fields["destination"] = inferred;
+        if (!fields.ContainsKey("destination") && fields.ContainsKey("piece")
+            && fields.ContainsKey("gross_weight") && fields.ContainsKey("volume")
+            && InferUniqueDestination(content) is { } unique)
+            fields["destination"] = unique;
         return fields;
+    }
+
+    private static string? InferUniqueDestination(string content)
+    {
+        var candidates = StandaloneAirportPattern().Matches(content).Cast<Match>()
+            .Where(match => (match.Index == 0 || !char.IsDigit(content[match.Index - 1]))
+                && !KnownPieceUnitPattern().IsMatch(match.Value)
+                && !QuoteRouteResolver.IsNonAirportToken(match.Value))
+            .Select(match => match.Value.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToArray();
+        if (candidates.Length != 1 || CommonOriginAirports.Contains(candidates[0])) return null;
+        var code = Regex.Escape(candidates[0]);
+        if (Regex.IsMatch(content, @"(?:从|由|货在|起运地|发自|FROM)\s*" + code + @"(?![A-Za-z])|(?<![A-Za-z])" + code + @"\s*(?:发|出|起飞)", RegexOptions.IgnoreCase))
+            return null;
+        return candidates[0];
     }
 
     private static string? InferLeadingDestination(string content)
@@ -99,6 +138,13 @@ public static partial class QuoteInquiryParser
 
     [GeneratedRegex(@"^\s*(?<code>[A-Z]{3})(?![A-Za-z])\s*(?:数据|货物|这票|询价)\s*(?:增加到|改成|更新为|调整到|调整为|[:：])", RegexOptions.IgnoreCase)]
     private static partial Regex LeadingAirportDataPattern();
+
+    // Customer shorthand: destination / pieces / gross kg / cubic metres; dimensions may follow.
+    [GeneratedRegex(@"^\s*(?:(?:请|帮我)\s*)?(?:(?:查询|询价|查价|报价)(?:这一票|这票)?\s*)?(?:[A-Z]{3}\s*(?:-|–|—|→|->)\s*)?(?<code>[A-Z]{3})(?![A-Za-z])\s+(?<pieces>\d{1,9})\s*[/／]\s*(?<weight>\d{1,9}(?:\.\d+)?)\s*[/／]\s*(?<volume>\d{1,9}(?:\.\d+)?)(?![\d./／])", RegexOptions.IgnoreCase)]
+    private static partial Regex CompactCargoPattern();
+
+    [GeneratedRegex(@"刚才|之前|上次|那条|上一份|前一份")]
+    private static partial Regex PriorReferencePattern();
 
     [GeneratedRegex(@"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.CultureInvariant)]
     private static partial Regex StandaloneAirportPattern();

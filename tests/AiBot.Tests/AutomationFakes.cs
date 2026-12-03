@@ -1,5 +1,6 @@
 using AiBot.Application;
 using AiBot.Domain;
+using System.Collections.Concurrent;
 
 namespace AiBot.Tests;
 
@@ -25,9 +26,10 @@ public sealed class MemoryAutomationRepository(MemoryRepository robots) : IAutom
 public sealed class FakeAiClient : IAiCompletionClient
 {
     public List<Guid> Calls { get; } = [];
+    public ConcurrentQueue<string> Prompts { get; } = new();
     public Func<AiModelEndpoint, string> Generate { get; set; } = _ => "这是一条模拟 AI 回复。";
     public Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct)
-    { Calls.Add(model.Id); return Task.FromResult(Generate(model)); }
+    { Calls.Add(model.Id); Prompts.Enqueue(prompt); return Task.FromResult(Generate(model)); }
     public Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct)
         => CompleteAsync(model, prompt, turns[^1].Content, ct);
 }

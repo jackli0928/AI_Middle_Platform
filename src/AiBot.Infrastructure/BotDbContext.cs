@@ -13,6 +13,7 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
     public DbSet<AiModelEndpoint> AiModels => Set<AiModelEndpoint>();
     public DbSet<AutoReplyLog> AutoReplies => Set<AutoReplyLog>();
     public DbSet<QuoteDraft> QuoteDrafts => Set<QuoteDraft>();
+    public DbSet<BusinessResult> BusinessResults => Set<BusinessResult>();
     public DbSet<TrackingCommand> TrackingCommands => Set<TrackingCommand>();
     public DbSet<TrackingSubscription> TrackingSubscriptions => Set<TrackingSubscription>();
     public DbSet<TrackingPush> TrackingPushes => Set<TrackingPush>();
@@ -61,6 +62,7 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.Property(x => x.Mode).HasMaxLength(10); b.Property(x => x.Status).HasMaxLength(20);
             b.Property(x => x.ModelName).HasMaxLength(150); b.Property(x => x.ReplyContent).HasMaxLength(4096);
             b.Property(x => x.Result).HasMaxLength(2048); b.Property(x => x.Attempts).HasMaxLength(4000);
+            b.Property(x => x.ReferencedResultId);
             b.HasIndex(x => x.ReceivedMessageId).IsUnique(); b.HasIndex(x => x.RobotId);
         });
         model.Entity<QuoteDraft>(b => {
@@ -69,6 +71,14 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.Property(x => x.SenderUserId).HasMaxLength(256); b.Property(x => x.Status).HasMaxLength(20);
             b.Property(x => x.StateJson).HasColumnType("text"); b.Property(x => x.RuleVersion).HasMaxLength(40);
             b.HasIndex(x => new { x.RobotId, x.ChatType, x.ChatId, x.SenderUserId, x.Status });
+        });
+        model.Entity<BusinessResult>(b => {
+            b.ToTable("business_results"); b.HasKey(x => x.Id);
+            b.Property(x => x.ChatType).HasMaxLength(10); b.Property(x => x.ChatId).HasMaxLength(256);
+            b.Property(x => x.SenderUserId).HasMaxLength(256); b.Property(x => x.Kind).HasMaxLength(20);
+            b.Property(x => x.Content).HasColumnType("text"); b.Property(x => x.DataJson).HasColumnType("text");
+            b.HasIndex(x => x.SourceMessageId).IsUnique();
+            b.HasIndex(x => new { x.RobotId, x.ChatType, x.ChatId, x.SenderUserId, x.CreatedAt });
         });
         model.Entity<ReceivedMessage>(b => {
             b.ToTable("received_messages"); b.HasKey(x => x.Id);
