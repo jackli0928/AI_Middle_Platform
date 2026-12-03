@@ -15,7 +15,7 @@ public static class ConversationRoute
 
     public static bool IsExit(string message) => Exit.IsMatch(message.Trim());
     public static bool IsQuoteFollowup(string message) => QuoteInquiryParser.Parse(message).Count > 0
-        || QuoteFollowup.IsMatch(message.Trim());
+        || QuoteFollowup.IsMatch(message.Trim()) || QuoteRouteResolver.ParseAlternativeOrigins(message) is not null;
     public static bool IsAmendment(string message) => Amendment.IsMatch(message);
     public static string? TicketChoice(string message) => NewTicketChoice.IsMatch(message.Trim()) ? "new"
         : RevisionChoice.IsMatch(message.Trim()) ? "revision" : null;

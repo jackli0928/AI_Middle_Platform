@@ -32,7 +32,6 @@ public static class QuoteDialogue
     private static readonly Regex NewTicket = new(@"新询价|另一票|另外一票|重新询价|新的一票", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     public static bool IsExplicitNewTicket(string message) => NewTicket.IsMatch(message);
     private static readonly Regex Dimensions = new(@"尺寸|规格|长\s*\d.{0,20}宽\s*\d|\d\s*[x×*]\s*\d", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex TwoOrigins = new(@"深圳\s*[/／,，或和、]\s*广州|广州\s*[/／,，或和、]\s*深圳|SZX\s*[/／,，或和、]\s*CAN|CAN\s*[/／,，或和、]\s*SZX", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex AirportOriginList = new(@"(?<![A-Za-z])(?<list>[A-Za-z]{3}(?:\s*[,，/／、]\s*[A-Za-z]{3}){1,4})\s+to\s+[A-Za-z]{3}(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex PieceEvidence = new(@"件|箱|托|(?<![A-Za-z])" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ModelPieceUnit = new(@"(?<![\d.])(?<count>\d{1,9})\s*(?<unit>[A-Za-z][A-Za-z()]{1,20})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -156,7 +155,7 @@ public static class QuoteDialogue
         if (airportList.Count == 1)
             patch["origin"] = string.Join(',', Regex.Split(airportList[0].Groups["list"].Value, @"\s*[,，/／、]\s*")
                 .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal));
-        else if (TwoOrigins.IsMatch(message)) patch["origin"] = "SZX,CAN";
+        else if (QuoteRouteResolver.ParseAlternativeOrigins(message) is { } alternatives) patch["origin"] = alternatives;
         else if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
         else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
         if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*托", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";

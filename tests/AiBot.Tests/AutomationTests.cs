@@ -75,7 +75,9 @@ internal static class AutomationTests
             && ConversationRoute.IsExit("换个话题") && ConversationRoute.IsExit("取消这票报价")
             && ConversationRoute.IsExit("先停止这个询价")
             && !ConversationRoute.IsExit("取消订阅") && ConversationRoute.IsQuoteFollowup("2方")
-            && ConversationRoute.IsQuoteFollowup("改成3件") && !ConversationRoute.IsQuoteFollowup("周末聊聊电影"),
+            && ConversationRoute.IsQuoteFollowup("改成3件")
+            && ConversationRoute.IsQuoteFollowup("可深圳广州出")
+            && !ConversationRoute.IsQuoteFollowup("周末聊聊电影"),
             "业务意图与报价会话退出及补充信息分离");
         check(BusinessResultConversation.IsFollowup("把刚才的报价精简一下")
             && BusinessResultConversation.IsFollowup("那只看 MXP 的呢")
@@ -196,6 +198,26 @@ internal static class AutomationTests
         var shorthandFields = QuoteInquiryParser.Parse(shorthand);
         check((int)shorthandFields["piece"] == 2 && (double)shorthandFields["gross_weight"] == 589.19
             && (string)shorthandFields["destination"] == "HYD", "英文托盘、kgs 和飞往机场的简写可识别");
+        const string adjacentOrigins = "JFK，4件，555KG，2.5CBM，7号货好，可深圳广州出";
+        var adjacentStep = QuoteDialogue.Apply(new QuoteDialogueState(), adjacentOrigins,
+            new Dictionary<string, object> { ["origin"] = "CAN" });
+        check(adjacentStep.Ready && adjacentStep.Calls.Count == 1
+            && adjacentStep.Calls[0]["origin"].Equals("SZX,CAN")
+            && adjacentStep.Calls[0]["destination"].Equals("JFK")
+            && adjacentStep.Calls[0]["all_content"].Equals(adjacentOrigins),
+            "相邻深圳广州明确可出时保留双起运地并覆盖模型给出的单一广州");
+        var adjacentBattery = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "JFK，带电，4件，555KG，2.5CBM，7号货好，可深圳广州出", new Dictionary<string, object>());
+        check(adjacentBattery.Ready && adjacentBattery.Calls[0]["origin"].Equals("SZX,CAN")
+            && adjacentBattery.Calls[0]["cargo_type"].Equals("带电"),
+            "带电货型和相邻双起运地各自保留，不相互覆盖");
+        check(QuoteRouteResolver.ParseAlternativeOrigins("可广州深圳出") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("深圳广州都能出") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("深圳广州出") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("起运地深圳/广州") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("货在深圳，广州出") is null
+            && QuoteRouteResolver.ParseAlternativeOrigins("不可深圳广州出") is null,
+            "双起运地兼容反向、无分隔符和明确起运地，同时不把货在深圳广州出误读为双起运地");
         var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
         var boxesStep = QuoteDialogue.Apply(new QuoteDialogueState(), boxesInquiry, new Dictionary<string, object>());
         check(boxesStep.Ready && (int)boxesStep.Calls[0]["piece"] == 10

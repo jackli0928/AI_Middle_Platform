@@ -467,6 +467,27 @@ internal static class PostgresTests
                         && confirmedArguments.GetProperty("all_content").GetString() == "LAX 2件/80kg/0.3cbm，液体带磁\n不带磁\n仅查基础运价"
                         && specialConfirmation.ReplyContent.Contains("未被报价接口单独筛选"),
                         "客户确认后沿用同一票基础字段，MCP 保留原文且回复再次标注限制");
+                    fakeAi.Generate = _ => "{\"fields\":{\"origin\":{\"value\":\"CAN\",\"evidence\":\"广州\"}}}";
+                    const string adjacentInquiry = "JFK，4件，555KG，2.5CBM，7号货好，可深圳广州出";
+                    var adjacentQuote = await AmendTurn("amend-adjacent-origins", adjacentInquiry);
+                    var adjacentArguments = quoteStub.Arguments.Last();
+                    check(adjacentQuote.Mode == "quote" && adjacentArguments.GetProperty("origin").GetString() == "SZX,CAN"
+                        && adjacentArguments.GetProperty("destination").GetString() == "JFK"
+                        && adjacentArguments.GetProperty("all_content").GetString() == adjacentInquiry,
+                        "真实回调到 MCP 链路中，相邻深圳广州双起运地覆盖模型单一广州并保留本票原文");
+                    var beforeOriginFollowup = quoteStub.Arguments.Count;
+                    var partialOriginQuote = await AmendTurn("amend-origin-partial", "目的地 LHR，4件555KG");
+                    var originFollowup = await AmendTurn("amend-origin-followup", "可深圳广州出");
+                    check(partialOriginQuote.Mode == "quote" && originFollowup.Mode == "quote"
+                        && originFollowup.ReplyContent.Contains("总体积")
+                        && quoteStub.Arguments.Count == beforeOriginFollowup,
+                        "双起运地作为待补本票的独立消息时继续询价而不转普通对话");
+                    var originCompleted = await AmendTurn("amend-origin-volume", "2.5CBM");
+                    check(originCompleted.Mode == "quote" && quoteStub.Arguments.Count == beforeOriginFollowup + 1
+                        && quoteStub.Arguments.Last().GetProperty("origin").GetString() == "SZX,CAN"
+                        && quoteStub.Arguments.Last().GetProperty("all_content").GetString()
+                            == "目的地 LHR，4件555KG\n可深圳广州出\n2.5CBM",
+                        "分轮补充双起运地后 MCP 保留两地与本票全部客户原文");
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
                 robot.ConfigureAutoReply(false, "knowledge", true, "", []); await db.SaveChangesAsync();
