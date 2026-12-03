@@ -15,6 +15,8 @@ public sealed class QuoteDialogueState
     public bool DestinationConfirmed { get; set; }
     public Guid? PreviousQuoteId { get; set; }
     public string TicketRelation { get; set; } = "";
+    public List<QuoteCargoCondition> CargoConditions { get; set; } = [];
+    public bool BaseRateApproved { get; set; }
 }
 
 public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Question, IReadOnlyList<Dictionary<string, object>> Calls)
@@ -86,13 +88,19 @@ public static class QuoteDialogue
             var source = evidence.GetString();
             if (string.IsNullOrWhiteSpace(source) || !customerMessage.Contains(source, StringComparison.OrdinalIgnoreCase)) continue;
             if (TextFields.Contains(property.Name) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
-                && (property.Name != "delivery_time" || DateEvidence.IsMatch(source)))
+                && (property.Name != "delivery_time" || DateEvidence.IsMatch(source))
+                && (property.Name != "cargo_type" || QuoteCargoConditions.IsModelCargoTypeSupported(source, value.GetString()!.Trim())))
                 patch[property.Name] = value.GetString()!.Trim();
             else if (property.Name == "piece" && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var pieces) && pieces > 0
                 && ValidPieceEvidence(source, pieces, property.Value)) patch[property.Name] = pieces;
             else if (NumericFields.Contains(property.Name) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number)
                 && double.IsFinite(number) && number > 0 && HasNumber(source)
                 && (property.Name == "gross_weight" ? WeightEvidence : VolumeEvidence).IsMatch(source)) patch[property.Name] = number;
+        }
+        if (document.RootElement.TryGetProperty("conditions", out var conditions))
+        {
+            var extracted = QuoteCargoConditions.ParseModelConditions(conditions, customerMessage);
+            if (extracted.Count > 0) patch["__conditions"] = extracted;
         }
         return patch;
     }
@@ -106,6 +114,13 @@ public static class QuoteDialogue
             ? [] : AirportHints(state.CustomerMessages[^1]);
         var hasPriorMessage = state.CustomerMessages.Count > 0;
         state.CustomerMessages.Add(message);
+        var conditionUpdates = QuoteCargoConditions.Scan(message).ToList();
+        if (modelPatch.TryGetValue("__conditions", out var extra) && extra is IReadOnlyList<QuoteCargoCondition> modelConditions)
+            conditionUpdates.AddRange(modelConditions);
+        if (conditionUpdates.Count > 0) state.BaseRateApproved = false;
+        if (QuoteCargoConditions.IsBaseRateApproval(message)) state.BaseRateApproved = true;
+        QuoteCargoConditions.Apply(state.CargoConditions, conditionUpdates);
+        if (message.Contains("货型不确定", StringComparison.Ordinal)) state.CargoConditions.Clear();
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
         if (!patch.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(message) is { } inferred)
@@ -163,6 +178,12 @@ public static class QuoteDialogue
         }
         if (clearService) state.Fields.Remove("server_type");
         if (clearCargo) state.Fields.Remove("cargo_type");
+        if (state.CargoConditions.Count > 0)
+        {
+            state.Fields.Remove("cargo_type");
+            if (QuoteCargoConditions.MappedCargoType(state.CargoConditions) is { } cargoType)
+                state.Fields["cargo_type"] = cargoType;
+        }
         if (state.Fields.ContainsKey("origin")) state.OriginNeedsConfirmation = false;
 
         if (patch.TryGetValue("volume", out var suppliedVolume) && suppliedVolume is double declared)
@@ -195,6 +216,11 @@ public static class QuoteDialogue
                 ? new(state, "请确认询价信息：" + string.Join(" ", questions) + " 直接回复确认或补充信息即可。", [])
                 : Question(state, string.Join("、", questions));
         }
+
+        var unrepresentable = QuoteCargoConditions.Unrepresentable(state.CargoConditions);
+        if (unrepresentable.Length > 0 && !state.BaseRateApproved)
+            return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
+                + "。当前报价接口无法单独筛选这些条件，直接查询不能保证适用价格。若只需要基础参考价，请回复“仅查基础运价”；实际承运和适用价格仍需人工确认。", []);
 
         var args = new Dictionary<string, object>();
         foreach (var (name, value) in state.Fields)

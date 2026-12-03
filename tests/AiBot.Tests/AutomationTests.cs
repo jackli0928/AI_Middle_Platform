@@ -200,11 +200,72 @@ internal static class AutomationTests
         var jfkWithoutModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, new Dictionary<string, object>());
         var jfkPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"JFK\",\"evidence\":\"JFK\"}}}", jfkInquiry);
         var jfkWithModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, jfkPatch);
-        check(jfkWithoutModel.Ready && (string)jfkWithoutModel.Calls[0]["destination"] == "JFK"
+        check(!jfkWithoutModel.Ready && jfkWithoutModel.Question!.Contains("锂电细类")
             && QuoteInquiryParser.IsCompleteInquiry(jfkInquiry)
-            && jfkWithModel.Ready && (string)jfkWithModel.Calls[0]["destination"] == "JFK"
-            && (int)jfkWithModel.Calls[0]["piece"] == 4,
-            "只有一个机场码的完整询价可直接识别目的地，模型字段仍可补充");
+            && !jfkWithModel.Ready && jfkWithModel.Question!.Contains("仅查基础运价")
+            && (string)jfkWithModel.State.Fields["destination"] == "JFK"
+            && jfkWithModel.State.CargoConditions.Any(x => x.Key == "lithium" && x.Evidence == "锂电池"),
+            "完整询价保留机场与货物字段，锂电细类无法筛选时先明确基础运价边界");
+        var jfkApproved = QuoteDialogue.Apply(jfkWithModel.State, "仅查基础运价", new Dictionary<string, object>());
+        check(jfkApproved.Ready && (string)jfkApproved.Calls[0]["destination"] == "JFK"
+            && (int)jfkApproved.Calls[0]["piece"] == 4
+            && (string)jfkApproved.Calls[0]["cargo_type"] == "带电"
+            && (string)jfkApproved.Calls[0]["all_content"] == jfkInquiry + "\n仅查基础运价",
+            "客户确认后保留锂电原文并用现有 MCP 枚举查询带电基础运价");
+        var batteryOnly = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，货物带电", new Dictionary<string, object>());
+        check(batteryOnly.Ready && batteryOnly.Calls[0]["cargo_type"].Equals("带电")
+            && QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，普货", new Dictionary<string, object>()).Ready,
+            "单一明确货型直接按现有 MCP 枚举询价，普通结构化询价保持原路径");
+        var special = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，液体带磁", new Dictionary<string, object>());
+        check(!special.Ready && special.Question!.Contains("液体") && special.Question.Contains("磁性")
+            && special.State.CargoConditions.Count(x => x.Status == "present") == 2,
+            "多个无法由 MCP 表达的条件同时保留证据并提示边界");
+        var specialApproved = QuoteDialogue.Apply(special.State, "仅查基础运价", new Dictionary<string, object>());
+        check(specialApproved.Ready && !specialApproved.Calls[0].ContainsKey("cargo_type")
+            && specialApproved.Calls[0]["all_content"].Equals("LAX 2件/80kg/0.3cbm，液体带磁\n仅查基础运价"),
+            "客户确认基础参考价后不伪造货型，MCP 保留本票原文");
+        var conflictingKinds = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 2件/80kg/0.3cbm，带电并需温控", new Dictionary<string, object>());
+        check(!conflictingKinds.Ready && conflictingKinds.Question!.Contains("多种货型")
+            && !conflictingKinds.State.Fields.ContainsKey("cargo_type"),
+            "多种同时存在的货型不压成单个 MCP cargo_type");
+        var uncertainBattery = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 2件/80kg/0.3cbm，可能带电", new Dictionary<string, object>());
+        check(!uncertainBattery.Ready && uncertainBattery.Question!.Contains("待确认")
+            && !uncertainBattery.State.Fields.ContainsKey("cargo_type"),
+            "可能或疑似的货物条件不当作已确认货型传给 MCP");
+        var removedBattery = QuoteDialogue.Apply(batteryOnly.State, "更正：不带电", new Dictionary<string, object>());
+        check(removedBattery.Ready && !removedBattery.Calls[0].ContainsKey("cargo_type")
+            && removedBattery.State.CargoConditions.Any(x => x.Key == "battery" && x.Status == "absent"),
+            "后续否定会撤销同票的带电条件，不推断成普货");
+        var lithiumRemoved = QuoteDialogue.Apply(jfkWithoutModel.State, "更正为无电池", new Dictionary<string, object>());
+        check(lithiumRemoved.Ready && !lithiumRemoved.Calls[0].ContainsKey("cargo_type")
+            && !lithiumRemoved.State.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"),
+            "明确更正为无电池时撤销旧锂电细类及带电分类");
+        var changedAfterApproval = QuoteDialogue.Apply(specialApproved.State, "更正为液体且易碎", new Dictionary<string, object>());
+        check(!changedAfterApproval.Ready && changedAfterApproval.Question!.Contains("易碎")
+            && !changedAfterApproval.State.BaseRateApproved,
+            "基础参考价确认只适用于原条件，新增特殊条件需重新确认");
+        var unsupportedModelCargo = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"cargo_type\":{\"value\":\"普货\",\"evidence\":\"锂电池\"}}}", "锂电池");
+        check(!unsupportedModelCargo.ContainsKey("cargo_type")
+            && QuoteDialogue.ParseModelPatch("{\"fields\":{\"cargo_type\":{\"value\":\"带电\",\"evidence\":\"锂电池\"}}}", "锂电池")["cargo_type"].Equals("带电"),
+            "模型货型值必须与当前消息的证据语义一致");
+        var novelInquiry = "LAX 2件/80kg/0.3cbm，需防潮处理";
+        var novelPatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{},\"conditions\":[{\"label\":\"防潮\",\"status\":\"present\",\"evidence\":\"需防潮处理\"}]}", novelInquiry);
+        var novelStep = QuoteDialogue.Apply(new QuoteDialogueState(), novelInquiry, novelPatch);
+        check(!novelStep.Ready && novelStep.Question!.Contains("防潮")
+            && novelStep.State.CargoConditions.Any(x => x.Key == "other:防潮" && x.Evidence == "需防潮处理"),
+            "模型可提出词表外且有原文证据的承运条件，只用于提示边界");
+        var novelRemoved = QuoteDialogue.Apply(novelStep.State, "不用防潮了",
+            QuoteDialogue.ParseModelPatch("{\"fields\":{},\"conditions\":[{\"label\":\"防潮\",\"status\":\"absent\",\"evidence\":\"不用防潮\"}]}", "不用防潮了"));
+        check(novelRemoved.Ready && !novelRemoved.Calls[0].ContainsKey("cargo_type")
+            && novelRemoved.State.CargoConditions.Any(x => x.Key == "other:防潮" && x.Status == "absent"),
+            "模型识别到同一特殊条件的明确撤销后允许继续基础询价");
+        check(!QuoteDialogue.ParseModelPatch("{\"fields\":{},\"conditions\":[{\"label\":\"防潮\",\"status\":\"present\",\"evidence\":\"不存在\"}]}", novelInquiry).ContainsKey("__conditions")
+            && !QuoteDialogue.ParseModelPatch("{\"fields\":{},\"conditions\":[{\"label\":\"防潮\",\"status\":\"present\",\"evidence\":\"LAX\"}]}", novelInquiry).ContainsKey("__conditions"),
+            "模型特殊条件拒绝没有当前原文证据和仅用机场码作证据的输出");
         check((string)QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM。JFK 电子卡内置锂电池")["destination"] == "JFK"
             && !QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM 从JFK发").ContainsKey("destination")
             && !QuoteInquiryParser.Parse("4PKG/590KG/3.867CBM JFK LHR").ContainsKey("destination")

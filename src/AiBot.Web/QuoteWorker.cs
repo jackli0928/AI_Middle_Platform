@@ -12,6 +12,9 @@ namespace AiBot.Web;
 public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gateway, QuoteMcpClient mcp, ILogger<QuoteWorker> logger,
     IConfiguration? configuration = null) : BackgroundService
 {
+    private const string ConditionExtractionRule = "JSON 可另含 conditions 数组，每项为 {\"label\":\"需防潮\",\"status\":\"present|absent\",\"evidence\":\"原文片段\"}。"
+        + "仅提取影响承运或适用运价、且不能由现有 cargo_type 枚举明确表示的货物条件；标签必须是证据中的连续原词，单项不超过 20 字。"
+        + "不要把航线、件重体、日期、包装、普通品名或疑问假设当成已确认条件；条件必须来自当前客户原文。";
     private static readonly Regex SimpleInquiry = new(@"^\s*\d{1,9}\s*" + QuoteInquiryParser.PieceUnitPattern
         + @"\s*[/,，]\s*\d+(?:\.\d+)?\s*(?:CBM|M3|M³)\s*[/,，]\s*\d+(?:\.\d+)?\s*KGS?\s*(?:到|TO\s+)?[A-Z]{3}\s*(?:请报价|报价|查价)?\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -149,7 +152,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 openDraft = null;
             }
             var route = exitingQuote ? "chat" : awaitingTicketChoice ? "quote"
-                : await DecideRouteAsync(scope, db, robot, message, openDraft is not null, ct);
+                : await DecideRouteAsync(scope, db, robot, message, openDraft, ct);
             if (route is "chat" or "result" && openDraft is not null)
             {
                 foreach (var draftToClose in openDrafts) draftToClose.Supersede();
@@ -178,14 +181,15 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             var ticketChoice = pendingChoice ? ConversationRoute.TicketChoice(message.Content) : null;
             var modelPatch = new Dictionary<string, object>();
             var models = pendingChoice ? [] : await db.AiModels.AsNoTracking().Where(x => x.Enabled).ToListAsync(ct);
-            foreach (var modelId in pendingChoice || CanSkipModel(message.Content) ? [] : robot.GetModelPriority())
+            foreach (var modelId in pendingChoice || CanSkipModel(message.Content)
+                || QuoteCargoConditions.IsBaseRateApproval(message.Content) ? [] : robot.GetModelPriority())
             {
                 var model = models.FirstOrDefault(x => x.Id == modelId);
                 if (model is null) continue;
                 try
                 {
                     var extraction = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、server_type、packing、customs、delivery_time。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；机场码可能出现在货物数据前后或独立一行，请结合上下文判断角色，不能只凭固定顺序或标点推断。城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。", message.Content, ct);
+                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、server_type、packing、customs、delivery_time。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；机场码可能出现在货物数据前后或独立一行，请结合上下文判断角色，不能只凭固定顺序或标点推断。城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。" + ConditionExtractionRule, message.Content, ct);
                     modelPatch = QuoteDialogue.ParseModelPatch(extraction, message.Content);
                     break;
                 }
@@ -289,6 +293,10 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     catch (Exception) when (step.Calls.Count > 1 && !ct.IsCancellationRequested)
                     { results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
                 }
+                var limitedConditions = QuoteCargoConditions.Unrepresentable(step.State.CargoConditions);
+                if (completedRoutes > 0 && limitedConditions.Length > 0)
+                    results[^1] += "\n\n提示：本次仅查询基础参考运价；" + string.Join("、", limitedConditions)
+                        + "未被报价接口单独筛选，实际承运和适用价格需人工确认。";
                 foreach (var routeReply in results)
                     extraAnswers.AddRange(QuoteReplySegments.Split(routeReply, 4096));
                 businessReply = string.Join("\n\n", results);
@@ -392,12 +400,18 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         }
     }
     private static async Task<string> DecideRouteAsync(IServiceScope scope, BotDbContext db, Robot robot,
-        ReceivedMessage message, bool hasOpenQuote, CancellationToken ct)
+        ReceivedMessage message, QuoteDraft? openDraft, CancellationToken ct)
     {
+        var hasOpenQuote = openDraft is not null;
         if (!robot.ChatFallbackEnabled || robot.ChatFallbackModelId is null) return "quote";
         if (QuoteIntent.IsStructuredCargo(message.Content) || QuoteInquiryParser.IsCompleteInquiry(message.Content)) return "quote";
         if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
-        if (hasOpenQuote && ConversationRoute.IsQuoteFollowup(message.Content)) return "quote";
+        if (hasOpenQuote && (ConversationRoute.IsQuoteFollowup(message.Content)
+            || QuoteCargoConditions.IsBaseRateApproval(message.Content)
+            || QuoteCargoConditions.Scan(message.Content).Count > 0
+            || JsonSerializer.Deserialize<QuoteDialogueState>(openDraft!.StateJson)?.CargoConditions
+                .Any(x => x.Key.StartsWith("other:", StringComparison.Ordinal)
+                    && message.Content.Contains(x.Label, StringComparison.OrdinalIgnoreCase)) == true)) return "quote";
         if (!hasOpenQuote && BusinessResultConversation.IsFollowup(message.Content)) return "result";
         if (!hasOpenQuote && !QuoteIntent.IsInquiry(message.Content)) return "chat";
         var model = await db.AiModels.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.ChatFallbackModelId

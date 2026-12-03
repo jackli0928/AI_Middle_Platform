@@ -435,6 +435,24 @@ internal static class PostgresTests
                         && Math.Abs(routeArguments.GetProperty("volume").GetDouble() - 4.02) < 0.000001
                         && routeArguments.GetProperty("all_content").GetString() == szxOrdInquiry,
                         "SZX-ORD 紧凑新询价绕开旧结果对话并完整调用报价 MCP");
+                    var callsBeforeSpecial = quoteStub.Arguments.Count;
+                    var specialQuestion = await AmendTurn("amend-special-question", "LAX 2件/80kg/0.3cbm，液体带磁");
+                    check(specialQuestion.Mode == "quote" && specialQuestion.ReplyContent.Contains("液体")
+                        && specialQuestion.ReplyContent.Contains("仅查基础运价")
+                        && quoteStub.Arguments.Count == callsBeforeSpecial,
+                        "多个无法筛选的货物条件先提示报价边界，不调用 MCP");
+                    var specialCorrection = await AmendTurn("amend-special-correction", "不带磁");
+                    check(specialCorrection.Mode == "quote" && specialCorrection.ReplyContent.Contains("液体")
+                        && !specialCorrection.ReplyContent.Contains("磁性")
+                        && quoteStub.Arguments.Count == callsBeforeSpecial,
+                        "待确认草稿的货物条件否定继续走询价，不误入自由对话");
+                    var specialConfirmation = await AmendTurn("amend-special-confirm", "仅查基础运价");
+                    var confirmedArguments = quoteStub.Arguments.Last();
+                    check(specialConfirmation.Mode == "quote" && quoteStub.Arguments.Count == callsBeforeSpecial + 1
+                        && !confirmedArguments.TryGetProperty("cargo_type", out _)
+                        && confirmedArguments.GetProperty("all_content").GetString() == "LAX 2件/80kg/0.3cbm，液体带磁\n不带磁\n仅查基础运价"
+                        && specialConfirmation.ReplyContent.Contains("未被报价接口单独筛选"),
+                        "客户确认后沿用同一票基础字段，MCP 保留原文且回复再次标注限制");
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
                 robot.ConfigureAutoReply(false, "knowledge", true, "", []); await db.SaveChangesAsync();
