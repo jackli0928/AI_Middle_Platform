@@ -405,6 +405,21 @@ internal static class PostgresTests
                     check(ordFollowup.ReferencedResultId == ordResult.Id
                         && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
                         "新询价完成后，后续追问自动引用新结果");
+                    robot.ConfigureTracking(null); await db.SaveChangesAsync();
+                    fakeAi.Generate = _ => "今天具体天气需要实时数据源；我可以讨论深圳的一般气候。";
+                    var weatherChat = await AmendTurn("amend-weather-chat", "今天深圳的天气怎么样？");
+                    check(weatherChat.Mode == "ai" && weatherChat.ReferencedResultId is null
+                        && !fakeAi.Prompts.Last().Contains("模拟修订报价", StringComparison.Ordinal)
+                        && !fakeAi.Prompts.Last().Contains("API 结构化结果", StringComparison.Ordinal)
+                        && fakeAi.Conversations.Last().Count == 1
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
+                        "天气等普通新话题不注入旧报价快照或报价对话历史");
+                    var weatherFollowup = await AmendTurn("amend-weather-followup", "那明天呢？");
+                    check(weatherFollowup.ReferencedResultId is null
+                        && fakeAi.Conversations.Last().Count == 3
+                        && fakeAi.Conversations.Last()[0].Content == "今天深圳的天气怎么样？"
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
+                        "普通天气追问继续保留自身上下文且不恢复旧报价");
                     var pendingRevision = await AmendTurn("amend-pending-second", "MXP数据增加到3pallets/808kgs/2.6cbm");
                     check(pendingRevision.ReplyContent.Contains("新票")
                         && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
@@ -415,7 +430,6 @@ internal static class PostgresTests
                         && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "FRA"
                         && quoteStub.Arguments.Last().GetProperty("all_content").GetString() == freshInquiry,
                         "等待旧票确认期间，独立完整新询价覆盖待确认状态");
-                    robot.ConfigureTracking(null); await db.SaveChangesAsync();
                     var otherSender = new ReceivedMessage(robot.Id, robot.Name, "amend-followup-other", "amend-followup-other",
                         "another-user", "", "single", "text", "把刚才的报价精简一下", "{}", null);
                     check(await repository.InsertIfNewAsync(otherSender, default), "另一发送人的结果追问独立入队");

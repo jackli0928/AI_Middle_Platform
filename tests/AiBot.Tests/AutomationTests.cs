@@ -58,6 +58,16 @@ internal static class AutomationTests
             && roleTurns[1] == new ChatTurn("assistant", "你好！")
             && roleTurns[2] == new ChatTurn("user", "我叫什么？")
             && roleTurns[^1] == new ChatTurn("user", "继续聊"), "多轮对话使用正式角色消息顺序");
+        var priorResultId = Guid.NewGuid();
+        var newTopicHistory = ChatConversation.SelectHistory(
+            [("把刚才的报价精简一下", "报价摘要", priorResultId), ("你好", "你好", null)], null);
+        var resultHistory = ChatConversation.SelectHistory(
+            [("那只看 MXP 的呢", "MXP 方案", priorResultId), ("天气怎么样", "天气交流", null)], priorResultId);
+        var weatherHistory = ChatConversation.SelectHistory(
+            [("深圳今天的天气呢", "需要实时天气源", null), ("那只看 MXP 的呢", "MXP 方案", priorResultId)], null);
+        check(newTopicHistory.Count == 0 && resultHistory.Count == 1 && resultHistory[0].User.Contains("MXP")
+            && weatherHistory.Count == 1 && weatherHistory[0].User.Contains("天气"),
+            "普通新话题切断旧报价上下文，报价追问和连续普通对话各自保留相关历史");
         check(ConversationRoute.Parse("{\"route\":\"chat\"}") == "chat"
             && ConversationRoute.Parse("{\"route\":\"quote\"}") == "quote"
             && ConversationRoute.Parse("{\"route\":\"result\"}") == "result"
