@@ -44,7 +44,6 @@ public static class QuoteDialogue
     private static readonly HashSet<string> NonPieceUnits = ["kg", "kgs", "g", "cbm", "m3", "cm", "mm", "m", "pcs", "psc"];
     private static readonly Regex WeightEvidence = new(@"KGS?|公斤|千克", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex VolumeEvidence = new(@"CBM|M3|M³|立方|方", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex DateEvidence = new(@"\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}|\d{1,2}月\d{1,2}日", RegexOptions.Compiled);
 
     public static bool StartsNewTicket(string message, QuoteDialogueState? existing, IReadOnlyDictionary<string, object>? modelPatch = null)
     {
@@ -87,7 +86,8 @@ public static class QuoteDialogue
             var source = evidence.GetString();
             if (string.IsNullOrWhiteSpace(source) || !customerMessage.Contains(source, StringComparison.OrdinalIgnoreCase)) continue;
             if (TextFields.Contains(property.Name) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
-                && (property.Name != "delivery_time" || DateEvidence.IsMatch(source))
+                && (property.Name != "delivery_time" || DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", out var modelDate)
+                    && QuoteDeliveryDateResolver.Resolve(customerMessage, QuoteDeliveryDateResolver.Today) == modelDate)
                 && (property.Name != "cargo_type" || QuoteCargoConditions.IsModelCargoTypeSupported(source, value.GetString()!.Trim())))
                 patch[property.Name] = value.GetString()!.Trim();
             else if (property.Name == "piece" && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var pieces) && pieces > 0
@@ -122,6 +122,11 @@ public static class QuoteDialogue
         if (message.Contains("货型不确定", StringComparison.Ordinal)) state.CargoConditions.Clear();
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
+        // Ground the optional MCP date in the current customer's cargo-ready wording, even when the model is unavailable.
+        patch.Remove("delivery_time");
+        if (QuoteDeliveryDateResolver.IsWithdrawn(message)) state.Fields.Remove("delivery_time");
+        if (QuoteDeliveryDateResolver.Resolve(message, QuoteDeliveryDateResolver.Today) is { } deliveryDate)
+            patch["delivery_time"] = deliveryDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (!patch.ContainsKey("destination") && QuoteRouteResolver.InferTrailingDestination(message) is { } inferred)
             patch["destination"] = inferred;
         if (!patch.ContainsKey("destination") && !state.Fields.ContainsKey("destination") && hasPriorMessage)

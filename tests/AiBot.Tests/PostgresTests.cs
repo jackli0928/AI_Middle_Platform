@@ -475,6 +475,13 @@ internal static class PostgresTests
                         && adjacentArguments.GetProperty("destination").GetString() == "JFK"
                         && adjacentArguments.GetProperty("all_content").GetString() == adjacentInquiry,
                         "真实回调到 MCP 链路中，相邻深圳广州双起运地覆盖模型单一广州并保留本票原文");
+                    var readyDate = QuoteDeliveryDateResolver.Today.AddDays(2);
+                    var readyInquiry = $"200CARTONS/3200KGS/11.2CBM TO AMS 1:286 货{readyDate.Month}月{readyDate.Day}号好";
+                    var readyQuote = await AmendTurn("amend-cargo-ready-date", readyInquiry);
+                    var readyArguments = quoteStub.Arguments.Last();
+                    check(readyQuote.Mode == "quote" && readyArguments.GetProperty("delivery_time").GetString() == readyDate.ToString("yyyy-MM-dd")
+                        && readyArguments.GetProperty("all_content").GetString() == readyInquiry,
+                        "真实回调到 MCP 链路中，货在月日号备好时传递标准货好日期并保留原文");
                     var beforeOriginFollowup = quoteStub.Arguments.Count;
                     var partialOriginQuote = await AmendTurn("amend-origin-partial", "目的地 LHR，4件555KG");
                     var originFollowup = await AmendTurn("amend-origin-followup", "可深圳广州出");

@@ -350,6 +350,49 @@ internal static class AutomationTests
         check(shortRoute.Ready && (string)shortRoute.Calls[0]["destination"] == "MAD"
             && (int)shortRoute.Calls[0]["piece"] == 5,
             "模型不可用时，货物数据后单一机场码的完整询价仍可报价");
+        var quoteDay = new DateOnly(2026, 12, 3);
+        var dateChecks = new Dictionary<string, bool> {
+            ["6号货好"] = QuoteDeliveryDateResolver.Resolve("6号货好", quoteDay) == new DateOnly(2026, 12, 6),
+            ["货12月5号好"] = QuoteDeliveryDateResolver.Resolve("货12月5号好", quoteDay) == new DateOnly(2026, 12, 5),
+            ["货12月5日好"] = QuoteDeliveryDateResolver.Resolve("货12月5日好", quoteDay) == new DateOnly(2026, 12, 5),
+            ["12月5号货好"] = QuoteDeliveryDateResolver.Resolve("12月5号货好", quoteDay) == new DateOnly(2026, 12, 5),
+            ["货好时间12月5号"] = QuoteDeliveryDateResolver.Resolve("货好时间12月5号", quoteDay) == new DateOnly(2026, 12, 5),
+            ["28日ready"] = QuoteDeliveryDateResolver.Resolve("28日ready", quoteDay) == new DateOnly(2026, 12, 28),
+            ["货好日期：2026-12-05"] = QuoteDeliveryDateResolver.Resolve("货好日期：2026-12-05", quoteDay) == new DateOnly(2026, 12, 5),
+            ["货好 12/5"] = QuoteDeliveryDateResolver.Resolve("货好 12/5", quoteDay) == new DateOnly(2026, 12, 5),
+            ["12.5货齐"] = QuoteDeliveryDateResolver.Resolve("12.5货齐", quoteDay) == new DateOnly(2026, 12, 5),
+            ["十二月五号货好"] = QuoteDeliveryDateResolver.Resolve("十二月五号货好", quoteDay) == new DateOnly(2026, 12, 5),
+            ["六号可提货"] = QuoteDeliveryDateResolver.Resolve("六号可提货", quoteDay) == new DateOnly(2026, 12, 6),
+            ["明天备好"] = QuoteDeliveryDateResolver.Resolve("明天备好", quoteDay) == new DateOnly(2026, 12, 4),
+            ["下月6号货好"] = QuoteDeliveryDateResolver.Resolve("下月6号货好", quoteDay) == new DateOnly(2027, 1, 6),
+            ["货好日期改成12月6日"] = QuoteDeliveryDateResolver.Resolve("货好日期改成12月6日", quoteDay) == new DateOnly(2026, 12, 6),
+            ["货在1月2号好"] = QuoteDeliveryDateResolver.Resolve("货在1月2号好", new DateOnly(2026, 12, 31)) == new DateOnly(2027, 1, 2),
+            ["2号货好"] = QuoteDeliveryDateResolver.Resolve("2号货好", new DateOnly(2026, 12, 31)) == new DateOnly(2027, 1, 2),
+            ["30号货好"] = QuoteDeliveryDateResolver.Resolve("30号货好", new DateOnly(2026, 2, 28)) == new DateOnly(2026, 3, 30),
+            ["31号货好"] = QuoteDeliveryDateResolver.Resolve("31号货好", new DateOnly(2026, 11, 30)) == new DateOnly(2026, 12, 31)
+        };
+        check(dateChecks.Values.All(x => x), "货好日期统一识别日号、语序、英文 ready 和跨月跨年：" + string.Join("、", dateChecks.Where(x => !x.Value).Select(x => x.Key)));
+        check(QuoteDeliveryDateResolver.Resolve("货12月2号好", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("货2月30号好", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("30号货好", new DateOnly(2026, 1, 31)) is null
+            && QuoteDeliveryDateResolver.Resolve("航班12月5号，货好了", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("价格12月5号失效", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("预计货12月5号好", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("货预计12月5号好", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("明天航班起飞", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("5号货好，6号货好", quoteDay) is null,
+            "不把无关、无效、含糊或冲突的日期填入货好时间");
+        var actualReadyDate = QuoteDeliveryDateResolver.Today.AddDays(2);
+        var actualReadyInquiry = $"200CARTONS/3200KGS/11.2CBM TO AMS 1:286 货{actualReadyDate.Month}月{actualReadyDate.Day}号好";
+        var actualReadyQuote = QuoteDialogue.Apply(new QuoteDialogueState(), actualReadyInquiry, new Dictionary<string, object>());
+        check(actualReadyQuote.Ready && actualReadyQuote.Calls[0]["delivery_time"].Equals(actualReadyDate.ToString("yyyy-MM-dd"))
+            && actualReadyQuote.Calls[0]["all_content"].Equals(actualReadyInquiry),
+            "真实格式询价在模型不可用时仍把货好日期传入 MCP，保留完整原文");
+        var incorrectModelDate = QuoteDialogue.ParseModelPatch("{\"fields\":{\"delivery_time\":{\"value\":\"2026-12-06\",\"evidence\":\"货12月5号好\"}}}", "货12月5号好");
+        check(!incorrectModelDate.ContainsKey("delivery_time"), "模型给出的货好日期与客户原文不一致时拒绝");
+        var readyDraft = new QuoteDialogueState { Fields = new() { ["delivery_time"] = actualReadyDate.ToString("yyyy-MM-dd") } };
+        var withdrawnDate = QuoteDialogue.Apply(readyDraft, "货好时间不确定", new Dictionary<string, object>());
+        check(!withdrawnDate.State.Fields.ContainsKey("delivery_time"), "同票撤销货好时间时清理旧日期，避免继续传递过期参数");
         var destinationFollowUp = QuoteDialogue.Apply(new QuoteDialogueState(),
             "5CTN/0.3CBM/78KG 麻烦帮看看CA,O3价格", new Dictionary<string, object>());
         var destinationCompleted = QuoteDialogue.Apply(destinationFollowUp.State, "FRA", new Dictionary<string, object>());
