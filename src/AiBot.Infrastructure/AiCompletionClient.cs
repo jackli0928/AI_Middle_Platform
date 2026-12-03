@@ -6,7 +6,7 @@ using AiBot.Domain;
 
 namespace AiBot.Infrastructure;
 
-public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets) : IAiCompletionClient, IMailAiCompletionClient
+public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets) : IAiCompletionClient, IMailAiCompletionClient, IImageAiCompletionClient
 {
     public Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct)
     {
@@ -27,14 +27,35 @@ public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets
     public Task<string> CompleteMailAsync(AiModelEndpoint model, string prompt, string data, CancellationToken ct) =>
         SendAsync(model, prompt, data, ct);
 
+    public Task<string> CompleteImageAsync(AiModelEndpoint model, string prompt, string message,
+        IReadOnlyList<string> imageDataUrls, CancellationToken ct)
+    {
+        if (imageDataUrls.Count is < 1 or > 4) throw new ArgumentException("图片数量无效。");
+        return SendAsync(model, prompt, message, ct, images: imageDataUrls);
+    }
+
     private async Task<string> SendAsync(AiModelEndpoint model, string instructions, string message, CancellationToken ct,
-        IReadOnlyList<ChatTurn>? turns = null)
+        IReadOnlyList<ChatTurn>? turns = null, IReadOnlyList<string>? images = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(model.TimeoutSeconds));
         using var request = new HttpRequestMessage(HttpMethod.Post, model.Endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Unprotect(model.ProtectedApiKey));
-        request.Content = model.ApiStyle == "responses"
+        if (images is not null)
+        {
+            var parts = new List<object> { model.ApiStyle == "responses"
+                ? (object)new { type = "input_text", text = message } : new { type = "text", text = message } };
+            foreach (var image in images)
+                parts.Add(model.ApiStyle == "responses" ? (object)new { type = "input_image", image_url = image } :
+                    new { type = "image_url", image_url = new { url = image } });
+            request.Content = model.ApiStyle == "responses"
+                ? JsonContent.Create(new { model = model.ModelId, instructions,
+                    input = new[] { new { role = "user", content = parts } }, max_output_tokens = model.MaxOutputTokens, store = false })
+                : JsonContent.Create(new { model = model.ModelId, messages = new object[] {
+                    new { role = "system", content = (object)instructions }, new { role = "user", content = (object)parts }
+                }, max_tokens = model.MaxOutputTokens, stream = false });
+        }
+        else request.Content = model.ApiStyle == "responses"
             ? turns is null
                 ? JsonContent.Create(new { model = model.ModelId, instructions, input = message, max_output_tokens = model.MaxOutputTokens, store = false })
                 : JsonContent.Create(new { model = model.ModelId, instructions, input = turns.Select(x => new { role = x.Role, content = x.Content }).ToArray(), max_output_tokens = model.MaxOutputTokens, store = false })

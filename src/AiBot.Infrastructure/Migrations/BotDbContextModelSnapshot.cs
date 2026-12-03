@@ -125,6 +125,7 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
             b.Property<string>("MessageType").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
             b.Property<string>("Content").IsRequired().HasColumnType("text");
             b.Property<string>("PayloadJson").IsRequired().HasColumnType("text");
+            b.Property<string>("ProtectedMedia").IsRequired().HasColumnType("text");
             b.Property<DateTimeOffset?>("SentAt").HasColumnType("timestamp with time zone");
             b.Property<DateTimeOffset>("ReceivedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.HasIndex("RobotId", "MessageId").IsUnique(); b.HasIndex("ReceivedAt");

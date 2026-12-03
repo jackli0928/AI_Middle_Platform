@@ -25,16 +25,17 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var count = await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO ai_bot.received_messages
-            ("Id", "RobotId", "RobotName", "MessageId", "RequestId", "SenderUserId", "ChatId", "ChatType", "MessageType", "Content", "PayloadJson", "SentAt", "ReceivedAt")
-            VALUES ({m.Id}, {m.RobotId}, {m.RobotName}, {m.MessageId}, {m.RequestId}, {m.SenderUserId}, {m.ChatId}, {m.ChatType}, {m.MessageType}, {m.Content}, {m.PayloadJson}, {m.SentAt}, {m.ReceivedAt})
+            ("Id", "RobotId", "RobotName", "MessageId", "RequestId", "SenderUserId", "ChatId", "ChatType", "MessageType", "Content", "PayloadJson", "ProtectedMedia", "SentAt", "ReceivedAt")
+            VALUES ({m.Id}, {m.RobotId}, {m.RobotName}, {m.MessageId}, {m.RequestId}, {m.SenderUserId}, {m.ChatId}, {m.ChatType}, {m.MessageType}, {m.Content}, {m.PayloadJson}, {m.ProtectedMedia}, {m.SentAt}, {m.ReceivedAt})
             ON CONFLICT ("RobotId", "MessageId") DO NOTHING
             """, ct);
-        if (count == 1 && m.MessageType == "text")
+        if (count == 1 && (m.MessageType is "text" or "image" || m.ProtectedMedia.Length > 0
+            || m.MessageType == "mixed" && m.Content.Contains("[图片消息]", StringComparison.Ordinal)))
         {
             var directQuote = QuoteInquiryParser.IsCompleteInquiry(m.Content)
                 || QuoteIntent.IsExplicitNewInquiry(m.Content);
             var resultFollowup = BusinessResultConversation.IsFollowup(m.Content);
-            if (m.ChatType == "single" && MessageSender.IsHuman(m))
+            if (m.MessageType == "text" && m.ChatType == "single" && MessageSender.IsHuman(m))
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO ai_bot.tracking_commands ("Id", "RobotId", "SenderUserId", "Status", "Result", "Intent", "CreatedAt")
                     SELECT {m.Id}, r."Id", {m.SenderUserId}, 'queued', '', '', {m.ReceivedAt}

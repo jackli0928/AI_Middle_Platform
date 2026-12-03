@@ -65,5 +65,10 @@ public interface IAiCompletionClient
     Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct);
     Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct);
 }
+public interface IImageAiCompletionClient
+{
+    Task<string> CompleteImageAsync(AiModelEndpoint model, string prompt, string message,
+        IReadOnlyList<string> imageDataUrls, CancellationToken ct);
+}
 public interface IAutoReplyService { Task HandleAsync(Guid robotId, string connectionBotId, ReceivedMessage message, CancellationToken ct); }
 public sealed class AiCompletionException(string message) : Exception(message);

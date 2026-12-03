@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using AiBot.Application;
 using AiBot.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AiBot.Tests;
 
@@ -26,6 +27,25 @@ internal static class InboxTests
         var group = IncomingMessageParser.Parse(robot.Id, robot.Name, groupJson.RootElement)!;
         await app.Inbox.InsertIfNewAsync(group, default);
         check(group.ChatId == "wr-incoming-group" && group.Content.Contains("图文文字") && group.Content.Contains("图片"), "群聊回调提取 Chat ID，并保留图文文字与图片占位");
+        var secrets = app.Services.GetRequiredService<ISecretProtector>();
+        var mediaMessage = IncomingMessageParser.Parse(robot.Id, robot.Name, groupJson.RootElement, secrets.Protect)!;
+        check(mediaMessage.ProtectedMedia.Length > 0 && !mediaMessage.ProtectedMedia.Contains("sensitive-key")
+            && !mediaMessage.PayloadJson.Contains("private.example")
+            && secrets.Unprotect(mediaMessage.ProtectedMedia).Contains("sensitive-key"),
+            "图文图片凭据单独加密保存，接收记录仍隐藏下载地址和密钥");
+        using var manyParts = JsonDocument.Parse(JsonSerializer.Serialize(new { cmd = "aibot_msg_callback", body = new {
+            msgid = "many-parts", chattype = "single", from = new { userid = "receiver-test" }, msgtype = "mixed",
+            mixed = new { msg_item = new object[] {
+                new { msgtype = "text", image = new { url = "", aeskey = "" } },
+                new { msgtype = "image", image = new { url = "https://private.example/1", aeskey = "key1" } },
+                new { msgtype = "image", image = new { url = "https://private.example/2", aeskey = "key2" } },
+                new { msgtype = "image", image = new { url = "https://private.example/3", aeskey = "key3" } },
+                new { msgtype = "image", image = new { url = "https://private.example/4", aeskey = "key4" } }
+            } }
+        } }));
+        var fourImages = IncomingMessageParser.Parse(robot.Id, robot.Name, manyParts.RootElement, secrets.Protect)!;
+        check(JsonDocument.Parse(secrets.Unprotect(fourImages.ProtectedMedia)).RootElement.GetArrayLength() == 4,
+            "图文消息中的文字段不占用四张图片上限");
         using var invalid = JsonDocument.Parse("""{"cmd":"aibot_msg_callback","body":{"msgtype":"text"}}""");
         check(IncomingMessageParser.Parse(robot.Id, robot.Name, invalid.RootElement) is null, "缺少消息 ID 和会话信息的回调不入库");
         foreach (var type in new[] { "image", "voice", "file", "video", "custom" })

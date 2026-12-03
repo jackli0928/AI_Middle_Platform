@@ -86,7 +86,7 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.Property(x => x.RequestId).HasMaxLength(256); b.Property(x => x.SenderUserId).HasMaxLength(256);
             b.Property(x => x.ChatId).HasMaxLength(256); b.Property(x => x.ChatType).HasMaxLength(10);
             b.Property(x => x.MessageType).HasMaxLength(64); b.Property(x => x.Content).HasColumnType("text");
-            b.Property(x => x.PayloadJson).HasColumnType("text");
+            b.Property(x => x.PayloadJson).HasColumnType("text"); b.Property(x => x.ProtectedMedia).HasColumnType("text");
             b.HasIndex(x => new { x.RobotId, x.MessageId }).IsUnique(); b.HasIndex(x => x.ReceivedAt);
             b.HasIndex(x => x.ChatId); b.HasIndex(x => x.SenderUserId);
         });

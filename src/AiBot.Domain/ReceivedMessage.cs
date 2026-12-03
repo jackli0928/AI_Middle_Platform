@@ -13,11 +13,13 @@ public sealed class ReceivedMessage
     public string MessageType { get; private set; } = "text";
     public string Content { get; private set; } = "";
     public string PayloadJson { get; private set; } = "{}";
+    public string ProtectedMedia { get; private set; } = "";
     public DateTimeOffset? SentAt { get; private set; }
     public DateTimeOffset ReceivedAt { get; private set; } = DateTimeOffset.UtcNow;
     private ReceivedMessage() { }
     public ReceivedMessage(Guid robotId, string robotName, string messageId, string requestId, string senderUserId,
-        string chatId, string chatType, string messageType, string content, string payloadJson, DateTimeOffset? sentAt)
+        string chatId, string chatType, string messageType, string content, string payloadJson, DateTimeOffset? sentAt,
+        string protectedMedia = "")
     {
         if (string.IsNullOrWhiteSpace(messageId) || messageId.Length > 256) throw new ArgumentException("消息 ID 无效。");
         if (chatType is not ("single" or "group")) throw new ArgumentException("会话类型无效。");
@@ -25,6 +27,7 @@ public sealed class ReceivedMessage
             throw new ArgumentException("消息字段超出范围。");
         RobotId = robotId; RobotName = robotName; MessageId = messageId; RequestId = requestId;
         SenderUserId = senderUserId; ChatId = chatId; ChatType = chatType; MessageType = messageType;
-        Content = content; PayloadJson = payloadJson; SentAt = sentAt;
+        Content = content; PayloadJson = payloadJson; ProtectedMedia = protectedMedia; SentAt = sentAt;
     }
+    public void UseRecognizedContent(string content) => Content = content;
 }

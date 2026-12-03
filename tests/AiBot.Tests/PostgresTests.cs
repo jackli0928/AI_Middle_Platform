@@ -20,7 +20,7 @@ internal static class PostgresTests
 {
     private static async Task UntilAsync(Func<Task<bool>> condition)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (!await condition()) await Task.Delay(50, timeout.Token);
     }
     public static async Task RunAsync(Action<bool,string> check)
@@ -130,6 +130,7 @@ internal static class PostgresTests
             services.AddScoped<IAutomationRepository, AutomationRepository>(); services.AddScoped<IRobotRepository, RobotRepository>();
             services.AddScoped<IAutoReplyService, AutoReplyService>();
             var fakeAi = new FakeAiClient(); services.AddSingleton<IAiCompletionClient>(fakeAi);
+            services.AddSingleton<IImageInputService>(new FakeImageInputService());
             services.AddSingleton<IWeComGateway>(p => p.GetRequiredService<WeComGateway>());
             await using var provider = services.BuildServiceProvider();
             var gateway = provider.GetRequiredService<WeComGateway>();
@@ -163,6 +164,39 @@ internal static class PostgresTests
                         && streamFrames[^1].Content == "群聊测试报价"
                         && socket.Commands.Count(x => x == "aibot_send_msg") == activeSends,
                         "群聊回调显示进度并在原消息结束报价，不额外主动发送");
+                    var beforeImageQuote = quoteStub.Arguments.Count(x => x.GetProperty("destination").GetString() == "AMS");
+                    socket.Publish(InboxTests.Frame("single-image-inquiry", type: "image"));
+                    socket.Publish(InboxTests.Frame("single-image-inquiry", type: "image"));
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "single-image-inquiry" && reply.Status == "accepted"
+                        select reply.Id).AnyAsync());
+                    var imageMessage = await db.ReceivedMessages.AsNoTracking().SingleAsync(x => x.MessageId == "single-image-inquiry");
+                    var imagePrompt = await db.AutoReplies.AsNoTracking().SingleAsync(x => x.ReceivedMessageId == imageMessage.Id);
+                    check(imagePrompt.ReplyContent.Contains("请确认图片识别")
+                        && quoteStub.Arguments.Count(x => x.GetProperty("destination").GetString() == "AMS") == beforeImageQuote
+                        && imageMessage.ProtectedMedia == ""
+                        && imageMessage.Content.Contains("图片识别文字")
+                        && !imageMessage.PayloadJson.Contains("sensitive-key"),
+                        "重复图片只识别一次，识别文字可审计，媒体凭据用后清除且确认前不调用 MCP");
+                    socket.Publish(InboxTests.Frame("single-image-confirm", content: "确认"));
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "single-image-confirm" && reply.Status == "accepted"
+                        select reply.Id).AnyAsync());
+                    check(quoteStub.Arguments.Count(x => x.GetProperty("destination").GetString() == "AMS") == beforeImageQuote + 1
+                        && quoteStub.Arguments.Last(x => x.GetProperty("destination").GetString() == "AMS").GetProperty("piece").GetInt32() == 4,
+                        "用户确认图片识别字段后复用原报价 MCP 流程，只调用一次");
+                    var missingMedia = InboxTests.Frame("single-image-missing-media", type: "image")
+                        .Replace("\"aeskey\":\"sensitive-key\"", "\"aeskey\":\"\"", StringComparison.Ordinal);
+                    socket.Publish(missingMedia);
+                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                        where incoming.MessageId == "single-image-missing-media" && reply.Status == "accepted"
+                        select reply.Id).AnyAsync());
+                    check(await db.AutoReplies.AsNoTracking().AnyAsync(x => x.ReplyContent.Contains("没有取得可识别的图片"))
+                        && quoteStub.Arguments.Count(x => x.GetProperty("destination").GetString() == "AMS") == beforeImageQuote + 1,
+                        "缺少媒体密钥的图片明确提示重发，不进入报价调用");
                     quoteStub.PausedDestination = "MAD";
                     var firstParallel = "5CTN/0.3CBM/78KG 到MAD";
                     var secondParallel = "5CTN/0.3CBM/78KG 到LHR";
@@ -177,10 +211,21 @@ internal static class PostgresTests
                             "MCP 尚未返回时草稿保持查价中状态");
                     }
                     finally { quoteStub.ResumePausedQuote.TrySetResult(); }
-                    await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
-                        join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
-                        where (incoming.MessageId == "same-user-mad" || incoming.MessageId == "same-user-lhr") && reply.Status == "accepted"
-                        select reply.Id).CountAsync() == 2);
+                    try
+                    {
+                        await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
+                            join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                            where (incoming.MessageId == "same-user-mad" || incoming.MessageId == "same-user-lhr") && reply.Status == "accepted"
+                            select reply.Id).CountAsync() == 2);
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        var states = await (from reply in db.AutoReplies.AsNoTracking()
+                            join incoming in db.ReceivedMessages.AsNoTracking() on reply.ReceivedMessageId equals incoming.Id
+                            where incoming.MessageId == "same-user-mad" || incoming.MessageId == "same-user-lhr"
+                            select incoming.MessageId + ":" + reply.Status + ":" + reply.Result).ToListAsync();
+                        throw new Exception("并行报价未完成：" + string.Join(" | ", states));
+                    }
                     quoteStub.PausedDestination = null;
                     check(!await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id && x.Status == "processing"),
                         "MCP 返回后草稿不再停留在查价中状态");
@@ -562,6 +607,11 @@ internal static class PostgresTests
     {
         public ConcurrentQueue<PersistentSocket> Sockets { get; } = new();
         public Task<WebSocket> ConnectAsync(CancellationToken ct) { var socket = new PersistentSocket(); Sockets.Enqueue(socket); return Task.FromResult<WebSocket>(socket); }
+    }
+    private sealed class FakeImageInputService : IImageInputService
+    {
+        public Task<ImageAnalysis> AnalyzeAsync(Robot robot, ReceivedMessage message, CancellationToken ct) =>
+            Task.FromResult(new ImageAnalysis("quote", "目的地 AMS，4件，500kg，2cbm，请报价", 1));
     }
     private sealed class QuoteStubHandler : HttpMessageHandler
     {

@@ -28,6 +28,8 @@ builder.Services.AddScoped<IAutomationRepository, AutomationRepository>();
 builder.Services.AddScoped<IAutomationSettingsService, AutomationSettingsService>();
 builder.Services.AddScoped<IAutoReplyService, AutoReplyService>();
 builder.Services.AddHttpClient<IAiCompletionClient, AiCompletionClient>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<IImageAiCompletionClient, AiCompletionClient>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<IImageInputService, ImageInputService>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<IWeComSocketFactory, WeComSocketFactory>();
 builder.Services.AddSingleton<WeComGateway>();
 builder.Services.AddSingleton<IWeComGateway>(sp => sp.GetRequiredService<WeComGateway>());

@@ -17,6 +17,7 @@ public sealed class QuoteDialogueState
     public string TicketRelation { get; set; } = "";
     public List<QuoteCargoCondition> CargoConditions { get; set; } = [];
     public bool BaseRateApproved { get; set; }
+    public bool AwaitingImageConfirmation { get; set; }
 }
 
 public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Question, IReadOnlyList<Dictionary<string, object>> Calls)

@@ -545,6 +545,31 @@ internal static class AutomationTests
             check(request.RootElement.GetProperty("input").GetArrayLength() == 5
                 && request.RootElement.GetProperty("input")[1].GetProperty("role").GetString() == "assistant",
                 "Responses 多轮请求使用正式用户和助手角色");
+        check(await client.CompleteImageAsync(a, "识别图片", "请报价", ["data:image/png;base64,AA=="], default) == "Responses答案", "Responses 视觉接口可返回识别结果");
+        using (var request = JsonDocument.Parse(handler.Request))
+            check(request.RootElement.GetProperty("input")[0].GetProperty("content")[0].GetProperty("type").GetString() == "input_text"
+                && request.RootElement.GetProperty("input")[0].GetProperty("content")[1].GetProperty("type").GetString() == "input_image"
+                && !request.RootElement.GetProperty("store").GetBoolean(),
+                "Responses 图片与文字在同一用户消息中传递且禁用服务端存储");
+        handler.Body = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"Chat答案\"}}]}";
+        check(await client.CompleteImageAsync(b, "识别图片", "请报价", ["data:image/png;base64,AA=="], default) == "Chat答案", "Chat 视觉接口可返回识别结果");
+        using (var request = JsonDocument.Parse(handler.Request))
+            check(request.RootElement.GetProperty("messages")[1].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString() == "data:image/png;base64,AA==",
+                "Chat 图片使用多模态消息格式传递");
+        var mediaKey = Enumerable.Range(1, 32).Select(x => (byte)x).ToArray();
+        var mediaBytes = Encoding.UTF8.GetBytes("测试图片内容");
+        var padLength = 32 - mediaBytes.Length % 32;
+        var paddedMedia = mediaBytes.Concat(Enumerable.Repeat((byte)padLength, padLength)).ToArray();
+        using (var aes = System.Security.Cryptography.Aes.Create())
+        {
+            aes.Mode = System.Security.Cryptography.CipherMode.CBC;
+            aes.Padding = System.Security.Cryptography.PaddingMode.None;
+            aes.Key = mediaKey; aes.IV = mediaKey[..16];
+            using var encryptor = aes.CreateEncryptor();
+            var encryptedMedia = encryptor.TransformFinalBlock(paddedMedia, 0, paddedMedia.Length);
+            check(WeComImageCrypto.Decrypt(encryptedMedia, Convert.ToBase64String(mediaKey).TrimEnd('='))
+                .SequenceEqual(mediaBytes), "企微图片使用消息独立密钥解密并正确去除 32 字节填充");
+        }
         handler.Code = HttpStatusCode.Unauthorized; handler.Body = "secret-provider-error-test-key";
         try { await client.CompleteAsync(a, "", "", default); check(false, "HTTP 错误应抛出"); }
         catch (AiCompletionException ex) { check(ex.Message.Contains("401") && !ex.Message.Contains("test-key"), "模型接口错误不记录原始响应及密钥"); }

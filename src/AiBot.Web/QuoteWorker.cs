@@ -10,7 +10,7 @@ using Microsoft.Extensions.Configuration;
 namespace AiBot.Web;
 
 public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gateway, QuoteMcpClient mcp, ILogger<QuoteWorker> logger,
-    IConfiguration? configuration = null) : BackgroundService
+    IConfiguration? configuration = null, DatabaseState? databaseState = null) : BackgroundService
 {
     private const string ConditionExtractionRule = "JSON 可另含 conditions 数组，每项为 {\"label\":\"需防潮\",\"status\":\"present|absent\",\"evidence\":\"原文片段\"}。"
         + "仅提取影响承运或适用运价、且不能由现有 cargo_type 枚举明确表示的货物条件；标签必须是证据中的连续原词，单项不超过 20 字。"
@@ -31,13 +31,26 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         var inFlight = new ConcurrentDictionary<string, int>();
         var preparationTails = new Dictionary<string, Task>();
         var active = new List<Task>();
+        var nextMediaCleanup = DateTimeOffset.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (databaseState is { Ready: false })
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+                continue;
+            }
             try
             {
                 {
                     using var scope = scopes.CreateScope();
                     var db = scope.ServiceProvider.GetRequiredService<BotDbContext>();
+                    if (DateTimeOffset.UtcNow >= nextMediaCleanup)
+                    {
+                        var cutoff = DateTimeOffset.UtcNow.AddMinutes(-15);
+                        await db.ReceivedMessages.Where(x => x.ProtectedMedia != "" && x.ReceivedAt < cutoff)
+                            .ExecuteUpdateAsync(x => x.SetProperty(m => m.ProtectedMedia, ""), stoppingToken);
+                        nextMediaCleanup = DateTimeOffset.UtcNow.AddMinutes(5);
+                    }
                     var candidates = await (from log in db.AutoReplies.AsNoTracking()
                         join robot in db.Robots.AsNoTracking() on log.RobotId equals robot.Id
                         join message in db.ReceivedMessages.AsNoTracking() on log.ReceivedMessageId equals message.Id
@@ -131,6 +144,56 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             if (robot is null || !robot.Enabled || !robot.AutoReplyEnabled || robot.ReplyMode != "quote"
                 || message.ChatType == "group" && !robot.ReplyToGroups)
             { log.Complete("skipped", "", "", "报价机器人已停用或群聊回复已关闭。", ""); return; }
+            if (message.MessageType is "image" or "mixed" && message.ProtectedMedia.Length == 0
+                && message.Content.Contains("[图片消息]", StringComparison.Ordinal))
+            {
+                await ReplyImageNoticeAsync(db, log, robot, message,
+                    "没有取得可识别的图片，请重新发送图片或直接发送询价文字。", ct);
+                return;
+            }
+            ImageAnalysis? image = null;
+            if (message.ProtectedMedia.Length > 0)
+            {
+                stage = "image";
+                try
+                {
+                    image = await scope.ServiceProvider.GetRequiredService<IImageInputService>()
+                        .AnalyzeAsync(robot, message, ct);
+                }
+                catch (Exception ex) when (ex is AiCompletionException or JsonException or InvalidDataException
+                    or HttpRequestException or OperationCanceledException or System.Security.Cryptography.CryptographicException
+                    or KeyNotFoundException or InvalidOperationException or FormatException)
+                {
+                    logger.LogWarning("图片消息 {Id} 识别失败（{Type}）。", message.Id, ex.GetType().Name);
+                    await ReplyImageNoticeAsync(db, log, robot, message,
+                        "图片暂时无法识别，请重新发送清晰图片，或直接用文字提供目的地、件数、总毛重和总体积。", ct);
+                    return;
+                }
+                finally
+                {
+                    await db.ReceivedMessages.Where(x => x.Id == message.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.ProtectedMedia, ""), ct);
+                }
+                if (image.Intent == "quote" && image.TicketCount != 1)
+                {
+                    await ReplyImageNoticeAsync(db, log, robot, message,
+                        image.TicketCount > 1
+                            ? "图片中可能包含多票询价，请分别发送单票图片，或用文字提供需要查询的一票信息。"
+                            : "图片中未能确认单票询价，请发送更清晰的图片或补充询价文字。", ct);
+                    return;
+                }
+                var customerText = message.Content.Replace("[图片消息]", "", StringComparison.Ordinal).Trim();
+                message.UseRecognizedContent((customerText.Length == 0 ? "" : customerText + "\n")
+                    + "图片识别文字：\n" + image.Text);
+                await db.ReceivedMessages.Where(x => x.Id == message.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Content, message.Content), ct);
+                if (image.Intent != "quote" && !robot.ChatFallbackEnabled)
+                {
+                    await ReplyImageNoticeAsync(db, log, robot, message,
+                        "已识别图片内容。当前机器人只处理询价；如需查价，请说明需要查询的这一票并补充询价条件。", ct);
+                    return;
+                }
+            }
             await predecessor.WaitAsync(ct);
             var openDrafts = await db.QuoteDrafts.Where(x => x.RobotId == robot.Id
                 && x.ChatType == message.ChatType && x.ChatId == message.ChatId
@@ -138,6 +201,15 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 && x.UpdatedAt > DateTimeOffset.UtcNow.AddHours(-24))
                 .OrderByDescending(x => x.UpdatedAt).ToListAsync(ct);
             var openDraft = openDrafts.FirstOrDefault();
+            if (openDraft is not null
+                && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingImageConfirmation == true
+                && ConversationRoute.IsExit(message.Content))
+            {
+                foreach (var pending in openDrafts) pending.Supersede();
+                await db.SaveChangesAsync(ct);
+                await ReplyImageNoticeAsync(db, log, robot, message, "已取消这票图片询价。", ct);
+                return;
+            }
             var freshCompleteInquiry = QuoteInquiryParser.IsCompleteInquiry(message.Content)
                 && !ConversationRoute.IsAmendment(message.Content)
                 || QuoteDialogue.IsExplicitNewTicket(message.Content);
@@ -152,6 +224,11 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 openDraft = null;
             }
             var route = exitingQuote ? "chat" : awaitingTicketChoice ? "quote"
+                : image is { Intent: "quote" } ? "quote"
+                : image is { Intent: "chat" } ? "chat"
+                : image is { Intent: "result" } ? "result"
+                : image is { Intent: "unclear" } ? "clarify"
+                : openDraft is not null && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingImageConfirmation == true ? "quote"
                 : await DecideRouteAsync(scope, db, robot, message, openDraft, ct);
             if (route is "chat" or "result" && openDraft is not null)
             {
@@ -251,6 +328,13 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 }
                 else draft = previous!;
                 step = QuoteDialogue.Apply(priorState!, message.Content, modelPatch);
+            }
+            if (image is { Intent: "quote" }) step.State.AwaitingImageConfirmation = true;
+            if (step.Ready && step.State.AwaitingImageConfirmation)
+            {
+                if (image is null && Regex.IsMatch(message.Content.Trim(), @"^(?:确认|无误|信息无误|对的|正确)[。.!！\s]*$"))
+                    step.State.AwaitingImageConfirmation = false;
+                else step = new(step.State, ImageConfirmationQuestion(step.State), []);
             }
             draft!.Save(JsonSerializer.Serialize(step.State));
             if (step.Ready) draft.BeginQuote();
@@ -580,6 +664,32 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         { logger.LogInformation("报价消息 {MessageId} 的进度更新未完成（{Type}）。", message.Id, ex.GetType().Name); }
+    }
+    private static string ImageConfirmationQuestion(QuoteDialogueState state)
+    {
+        var names = new Dictionary<string, string> { ["origin"] = "起运地", ["destination"] = "目的地",
+            ["piece"] = "件数", ["gross_weight"] = "总毛重(kg)", ["volume"] = "总体积(m³)",
+            ["cargo_type"] = "货型", ["delivery_time"] = "货好日期", ["packing"] = "包装" };
+        var fields = state.Fields.Where(x => names.ContainsKey(x.Key))
+            .Select(x => names[x.Key] + " " + x.Value);
+        return "请确认图片识别的本票询价信息：" + string.Join("；", fields)
+            + "。无误请回复“确认”；有误请直接更正，确认前不会查询运价。";
+    }
+    private async Task ReplyImageNoticeAsync(BotDbContext db, AutoReplyLog log, Robot robot,
+        ReceivedMessage message, string notice, CancellationToken ct)
+    {
+        var target = message.ChatType == "group" ? message.ChatId : message.SenderUserId;
+        var outgoing = new MessageLog(log.Id, robot, target, notice, "自动回复·图片识别", message.ChatType);
+        db.Messages.Add(outgoing);
+        await db.SaveChangesAsync(ct);
+        using var scope = scopes.CreateScope();
+        var secret = scope.ServiceProvider.GetRequiredService<ISecretProtector>().Unprotect(robot.ProtectedSecret);
+        var result = await DeliverAsync(robot, secret, message, notice, ct);
+        var status = result.Ok ? DeliveryStatus.Accepted : result.Stage is "unknown" or "send-unknown" or "stream-unknown"
+            ? DeliveryStatus.Unknown : DeliveryStatus.Failed;
+        outgoing.Complete(status, result.Message, result.RequestId, result.Errcode);
+        log.Complete(result.Ok ? "accepted" : status == DeliveryStatus.Unknown ? "unknown" : "failed",
+            "图片识别", notice, result.Message, "route=image");
     }
     private async Task<SendResult> DeliverAsync(Robot robot, string secret, ReceivedMessage message, string answer, CancellationToken ct)
     {

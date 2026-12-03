@@ -151,7 +151,7 @@ public sealed class WeComGateway(IServiceScopeFactory scopes, ISecretProtector s
     }
     private async Task StoreMessageAsync(Robot robot, JsonElement frame, CancellationToken ct)
     {
-        var message = IncomingMessageParser.Parse(robot.Id, robot.Name, frame);
+        var message = IncomingMessageParser.Parse(robot.Id, robot.Name, frame, secrets.Protect);
         if (message is null) return;
         var receipt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pendingReplyReceipts.TryAdd(message.Id, receipt);
