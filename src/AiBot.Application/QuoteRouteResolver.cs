@@ -42,7 +42,7 @@ public static class QuoteRouteResolver
             var after = content[(pair.Index + pair.Length)..];
             if (Regex.IsMatch(before, @"(?:不|非|不能|无法)\s*(?:可|可以|从|由)\s*$")) continue;
             var prefix = Regex.IsMatch(before, @"(?:可|可以|可从|可以从|起运地|出发地|始发地|从|由)\s*$");
-            var suffix = Regex.IsMatch(after, @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可|到|至|飞往|飞到|机场飞)");
+            var suffix = Regex.IsMatch(after, @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可|到|至|飞往|飞到|飞出|机场飞)");
             var separator = pair.Groups["separator"].Value.Trim();
             var explicitChoice = separator is "/" or "／" or "或者" or "或" or "和" or "与" or "及" or "、";
             var both = Regex.IsMatch(after, @"^\s*(?:都|均|任一)");

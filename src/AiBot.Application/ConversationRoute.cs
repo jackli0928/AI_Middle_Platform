@@ -7,7 +7,7 @@ public static class ConversationRoute
 {
     private static readonly Regex Exit = new(@"^(?:取消(?:这票|本次|这个)?(?:询价|报价)?|先?停止(?:这票|这个)?(?:询价|报价)|换个话题|不聊报价了|先不报价了|不报价了)[。！!\s]*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex QuoteFollowup = new(@"\b[A-Z]{3}\b|改成|更正|确认|^是的[。！!\s]*$|^对[。！!\s]*$",
+    private static readonly Regex QuoteFollowup = new(@"\b[A-Z]{3}\b|改成|更正|确认|提货|货好|出货|机场到机场|门到门|^是的[。！!\s]*$|^对[。！!\s]*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Amendment = new(@"增加到|改成|更新为|调整到|调整为|更改为|修改为", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex NewTicketChoice = new(@"(?:^|[，,、\s])(?:新票|新的一票|作为新票|新询价|另开一票)(?:$|[。！!\s])", RegexOptions.Compiled);

@@ -25,10 +25,12 @@ public static partial class QuoteInquiryParser
         var airportCodes = destination.Cast<Match>().Select(x => x.Groups[1].Value)
             .Where(x => x.Length == 3 && x.All(char.IsAsciiLetter)).Select(x => x.ToUpperInvariant())
             .Distinct(StringComparer.Ordinal).ToArray();
+        var normalizedDestinations = destination.Cast<Match>()
+            .Select(x => QuoteRouteResolver.Normalize(x.Groups[1].Value))
+            .Where(x => x is not null).Distinct(StringComparer.Ordinal).ToArray();
         if (!fields.ContainsKey("destination") && airportCodes.Length == 1) fields["destination"] = airportCodes[0];
-        else if (!fields.ContainsKey("destination") && airportCodes.Length == 0 && destination.Count == 1
-            && QuoteRouteResolver.Normalize(destination[0].Groups[1].Value) is { } normalizedDestination)
-            fields["destination"] = normalizedDestination;
+        else if (!fields.ContainsKey("destination") && airportCodes.Length == 0 && normalizedDestinations.Length == 1)
+            fields["destination"] = normalizedDestinations[0]!;
         else if (!fields.ContainsKey("destination") && destination.Count == 0)
         {
             var englishDestination = EnglishDestinationPattern().Matches(content);
@@ -135,7 +137,7 @@ public static partial class QuoteInquiryParser
         @"(?<![\d.])\d+(?:\.\d+)?\s*(?:-|~|～|至|到)\s*\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?:目的地|到|至|飞)\s*[：:]?\s*([A-Za-z]{3}|[\u4e00-\u9fff]{2,12})(?![A-Za-z\u4e00-\u9fff])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:目的地|到|至|去|飞)\s*[：:]?\s*([A-Za-z]{3}|[\u4e00-\u9fff]{2,12})(?![A-Za-z\u4e00-\u9fff])", RegexOptions.IgnoreCase)]
     private static partial Regex DestinationPattern();
 
     [GeneratedRegex(@"(?:目的地|到|至|飞)\s*[：:]?\s*[\u4e00-\u9fff]{2,12}\s*([A-Za-z]{3})(?![A-Za-z])", RegexOptions.IgnoreCase)]

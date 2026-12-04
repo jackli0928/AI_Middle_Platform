@@ -256,6 +256,21 @@ internal static class AutomationTests
         check(!uncertainWeight.Ready && uncertainWeight.Question!.Contains("总毛重")
             && uncertainWeight.State.Fields["destination"] == "SIN",
             "重量区间只确认总毛重，不把区间上限猜作报价重量");
+        const string naturalRange = "询空运方案价格，要深圳、广州飞出的，11号珠海提货 3托盘 /600-750KG左右/ 110*110*155 CM 去新加坡 美容仪配件无电池电机";
+        var naturalStep = QuoteDialogue.Apply(new QuoteDialogueState(), naturalRange, new Dictionary<string, object>());
+        check(QuoteIntent.IsExecutionRequest(naturalRange)
+            && QuoteRouteResolver.ParseAlternativeOrigins(naturalRange) == "SZX,CAN"
+            && !naturalStep.Ready && naturalStep.Question!.Contains("总毛重")
+            && naturalStep.State.Fields["destination"] == "SIN"
+            && naturalStep.State.Fields["origin"] == "SZX,CAN",
+            "自然语言方案询价含重量区间时进入报价草稿并只确认毛重");
+        var naturalFollowup = QuoteDialogue.Apply(naturalStep.State,
+            "12月11日提货,只要机场到机场价格", new Dictionary<string, object>());
+        check(ConversationRoute.IsQuoteFollowup("12月11日提货,只要机场到机场价格")
+            && !naturalFollowup.Ready && naturalFollowup.Question!.Contains("总毛重")
+            && naturalFollowup.State.CustomerMessages.Count == 2
+            && naturalFollowup.State.Fields["destination"] == "SIN",
+            "待补报价的日期与价格范围回复继续关联同一草稿");
         var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
         var boxesStep = QuoteDialogue.Apply(new QuoteDialogueState(), boxesInquiry, new Dictionary<string, object>());
         check(boxesStep.Ready && (int)boxesStep.Calls[0]["piece"] == 10

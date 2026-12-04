@@ -484,9 +484,9 @@ internal static class PostgresTests
                     check(isolated.ReferencedResultId is null && isolated.ReplyContent.Contains("没有找到", StringComparison.Ordinal)
                         && quoteStub.Arguments.Count == callsBeforeFollowup + 2,
                         "不同发送人不能读取同一会话的报价快照");
-                    async Task<AutoReplyLog> SingaporeTurn(string id, string content)
+                    async Task<AutoReplyLog> SingaporeTurn(string id, string content, string sender = "singapore-user")
                     {
-                        var incoming = new ReceivedMessage(robot.Id, robot.Name, id, id, "singapore-user", "",
+                        var incoming = new ReceivedMessage(robot.Id, robot.Name, id, id, sender, "",
                             "single", "text", content, "{}", null);
                         await repository.InsertIfNewAsync(incoming, default);
                         await UntilAsync(async () => await db.AutoReplies.AsNoTracking()
@@ -512,6 +512,26 @@ internal static class PostgresTests
                     check(singaporeRange.Mode == "quote" && singaporeRange.ReplyContent.Contains("总毛重")
                         && quoteStub.Arguments.Count == callsBeforeRange,
                         "重量区间留在本票草稿中确认，不能取上限自动调用报价 API");
+                    var naturalRange = await SingaporeTurn("singapore-natural-range",
+                        "询空运方案价格，要深圳、广州飞出的，11号珠海提货 3托盘 /600-750KG左右/ 110*110*155 CM 去新加坡 美容仪配件无电池电机",
+                        "natural-range-user");
+                    check(naturalRange.Mode == "quote" && naturalRange.ReplyContent.Contains("总毛重")
+                        && quoteStub.Arguments.Count == callsBeforeRange
+                        && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id
+                            && x.SenderUserId == "natural-range-user" && x.Status == "collecting"),
+                        "自然表达的方案询价独立进入报价草稿，而不是自由对话反复追问");
+                    var naturalFollowup = await SingaporeTurn("singapore-natural-followup",
+                        "12月11日提货,只要机场到机场价格", "natural-range-user");
+                    var naturalDraft = await db.QuoteDrafts.AsNoTracking().Where(x => x.RobotId == robot.Id
+                        && x.SenderUserId == "natural-range-user" && x.Status == "collecting")
+                        .OrderByDescending(x => x.UpdatedAt).FirstOrDefaultAsync();
+                    var naturalState = naturalDraft is null ? null
+                        : JsonSerializer.Deserialize<QuoteDialogueState>(naturalDraft.StateJson);
+                    check(naturalFollowup.Mode == "quote" && naturalFollowup.ReplyContent.Contains("总毛重")
+                        && quoteStub.Arguments.Count == callsBeforeRange
+                        && naturalState?.CustomerMessages.Count == 2
+                        && naturalState.CustomerMessages[^1].Contains("12月11日提货", StringComparison.Ordinal),
+                        "用户补充日期与报价范围继续写入上一票草稿，不丢上下文");
                     const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
                     var routeQuote = await AmendTurn("amend-szx-ord", szxOrdInquiry);
                     var routeArguments = quoteStub.Arguments.Last();

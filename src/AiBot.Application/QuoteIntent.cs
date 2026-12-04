@@ -52,9 +52,9 @@ public static class QuoteIntent
     {
         var fields = QuoteInquiryParser.Parse(content);
         return (fields.ContainsKey("destination") || Regex.IsMatch(content,
-                @"(?:到|至|飞往|飞到|目的地)\s*(?:[A-Za-z]{3}|[\u4e00-\u9fff]{2,12})",
+                @"(?:到|至|去|飞往|飞到|目的地)\s*(?:[A-Za-z]{3}|[\u4e00-\u9fff]{2,12})",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) && fields.ContainsKey("piece")
-            && fields.ContainsKey("gross_weight")
+            && (fields.ContainsKey("gross_weight") || QuoteInquiryParser.HasAmbiguousGrossWeight(content))
             && Regex.IsMatch(content, @"\d\s*[x×*]\s*\d", RegexOptions.CultureInvariant);
     }
 }
