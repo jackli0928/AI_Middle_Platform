@@ -107,6 +107,7 @@ public static class QuoteDialogue
 
     public static QuoteDialogueStep Apply(QuoteDialogueState state, string message, IReadOnlyDictionary<string, object> modelPatch)
     {
+        NormalizeSavedAirports(state);
         if (state.CustomerMessages.Count >= 12 || state.CustomerMessages.Sum(x => x.Length) + message.Length > 12000)
             return new(state, "本票补充信息过长，请重新发送一条完整询价。", []);
 
@@ -249,6 +250,30 @@ public static class QuoteDialogue
 
     private static QuoteDialogueStep Question(QuoteDialogueState state, string missing) =>
         new(state, "请补充或确认询价信息：" + missing + "。直接回复缺少的信息即可。", []);
+
+    private static void NormalizeSavedAirports(QuoteDialogueState state)
+    {
+        if (state.Fields.TryGetValue("destination", out var destination))
+        {
+            if (QuoteRouteResolver.Normalize(destination) is { } code) state.Fields["destination"] = code;
+            else state.Fields.Remove("destination");
+        }
+        if (state.Fields.TryGetValue("origin", out var origin))
+        {
+            var parts = Regex.Split(origin, @"\s*[,，/／、]\s*").Where(x => x.Length > 0).ToArray();
+            var codes = parts.Select(QuoteRouteResolver.Normalize).ToArray();
+            if (codes.Length > 0 && codes.All(x => x is not null))
+            {
+                state.Fields["origin"] = string.Join(',', codes.Distinct(StringComparer.Ordinal));
+                state.OriginNeedsConfirmation = false;
+            }
+            else
+            {
+                state.Fields.Remove("origin");
+                state.OriginNeedsConfirmation = true;
+            }
+        }
+    }
 
     private static bool HasNumber(string text) => text.Any(char.IsDigit)
         || text.Any(c => "零一二三四五六七八九十两半".Contains(c));

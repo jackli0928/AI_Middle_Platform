@@ -555,6 +555,18 @@ internal static class AutomationTests
             new Dictionary<string, object> { ["origin"] = "深圳", ["destination"] = "法兰克福" });
         check(modelCity.Ready && modelCity.Calls[0]["origin"].Equals("SZX") && modelCity.Calls[0]["destination"].Equals("FRA"),
             "模型返回中文城市时仍在应用层统一转换明确的机场代码");
+        var legacyCity = new QuoteDialogueState { Fields = new Dictionary<string, string> {
+            ["origin"] = "深圳,广州", ["destination"] = "新加坡", ["piece"] = "3", ["volume"] = "5.63" } };
+        var normalizedLegacy = QuoteDialogue.Apply(legacyCity, "750KG", new Dictionary<string, object>());
+        check(normalizedLegacy.Ready && normalizedLegacy.Calls[0]["origin"].Equals("SZX,CAN")
+            && normalizedLegacy.Calls[0]["destination"].Equals("SIN")
+            && normalizedLegacy.Calls[0]["all_content"].Equals("750KG"),
+            "旧草稿中的中文机场在继续报价时统一转为三字码，客户原文仍保留");
+        var unknownCity = new QuoteDialogueState { Fields = new Dictionary<string, string> {
+            ["destination"] = "未知城市", ["piece"] = "3", ["volume"] = "5.63" } };
+        var unknownCityStep = QuoteDialogue.Apply(unknownCity, "750KG", new Dictionary<string, object>());
+        check(!unknownCityStep.Ready && unknownCityStep.Question!.Contains("目的地机场"),
+            "旧草稿中的未知中文目的地不能原样调用报价接口");
         var unknownOrigin = QuoteDialogue.Apply(new QuoteDialogueState(), "汉堡发SVO，2件400kg2方", new Dictionary<string, object>());
         check(!unknownOrigin.Ready && unknownOrigin.Question!.Contains("起运地机场三字码")
             && QuoteRouteResolver.Parse("汉堡发SVO").OriginNeedsConfirmation,
@@ -675,6 +687,15 @@ internal static class AutomationTests
         check(await quoteClient.QuoteAsync(quoteArgs.RootElement, default) == "测试报价 12 CNY/KG"
             && quoteHandler.Tool == "get_air_quote" && quoteHandler.Arguments.GetProperty("piece").GetInt32() == 10,
             "报价 MCP 使用真实工具名和结构化入参，只接受报价正文");
+        var callsBeforeInvalidAirport = quoteHandler.Requests;
+        using var chineseAirportArgs = JsonDocument.Parse("{\"origin\":\"深圳\",\"destination\":\"新加坡\",\"piece\":3,\"gross_weight\":750,\"volume\":5.63,\"all_content\":\"深圳到新加坡\"}");
+        try { await quoteClient.QuoteAsync(chineseAirportArgs.RootElement, default); check(false, "中文机场不得进入 MCP"); }
+        catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["destination"])
+            && quoteHandler.Requests == callsBeforeInvalidAirport, "MCP 出口拒绝中文目的地且不发送请求"); }
+        using var chineseOriginArgs = JsonDocument.Parse("{\"origin\":\"深圳,广州\",\"destination\":\"SIN\",\"piece\":3,\"gross_weight\":750,\"volume\":5.63,\"all_content\":\"深圳到新加坡\"}");
+        try { await quoteClient.QuoteAsync(chineseOriginArgs.RootElement, default); check(false, "中文起运地不得进入 MCP"); }
+        catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["origin"])
+            && quoteHandler.Requests == callsBeforeInvalidAirport, "MCP 出口拒绝中文起运地且不发送请求"); }
         quoteHandler.ToolBody = "{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"status\\\":\\\"invalid_arguments\\\",\\\"missingFields\\\":[\\\"volume\\\"]}\"}]}}";
         try { await quoteClient.QuoteAsync(quoteArgs.RootElement, default); check(false, "MCP 缺项应抛出"); }
         catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["volume"]), "MCP invalid_arguments 缺项安全传递给追问流程"); }
@@ -737,11 +758,13 @@ internal static class AutomationTests
     }
     private sealed class QuoteHandler : HttpMessageHandler
     {
+        public int Requests;
         public string Tool = "";
         public string? ToolBody;
         public JsonElement Arguments;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Requests++;
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var method = json.RootElement.GetProperty("method").GetString();
             if (method == "tools/call")

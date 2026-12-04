@@ -386,7 +386,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     {
                         var labels = ex.MissingFields.Select(x => x switch
                         {
-                            "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
+                            "origin" => "起运地", "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
                             "volume" => "总体积", _ => "本票询价原文"
                         }).ToArray();
                         results.Add("请补充或确认询价信息：" + (labels.Length > 0 ? string.Join("、", labels) : "当前报价条件")

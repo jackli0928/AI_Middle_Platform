@@ -52,6 +52,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         Action<string>? resultCapture = null)
     {
         if (!Configured) throw new InvalidOperationException("报价 MCP 尚未配置。");
+        ValidateAirportCodes(arguments);
         var url = configuration["QuoteMcp:Url"]!;
         var tool = configuration["QuoteMcp:ToolName"]!;
         var token = configuration["QuoteMcp:Token"];
@@ -135,6 +136,20 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             }
         }
         throw new InvalidOperationException("报价工具未返回 customerReply。");
+    }
+
+    private static void ValidateAirportCodes(JsonElement arguments)
+    {
+        static bool IsCode(string code) => code.Length == 3 && code.All(c => c is >= 'A' and <= 'Z');
+        if (arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty("destination", out var destination)
+            || destination.ValueKind != JsonValueKind.String
+            || !IsCode(destination.GetString()!))
+            throw new QuoteMcpInputException(["destination"]);
+        if (arguments.TryGetProperty("origin", out var origin) && origin.ValueKind != JsonValueKind.Null
+            && (origin.ValueKind != JsonValueKind.String
+                || !origin.GetString()!.Split(',').All(IsCode)))
+            throw new QuoteMcpInputException(["origin"]);
     }
 
     private async Task<string> QuoteStdioAsync(string tool, JsonElement arguments, CancellationToken ct,
