@@ -67,7 +67,8 @@ public sealed class TrackingCommandProcessor(
             return;
         }
 
-        if (intent.Action == "other")
+        if (intent.Action == "other" || intent.Action == "help"
+            && !TrackingIntent.IsLikelyTracking(message.Content))
         {
             await FallBackAsync(command, robot, message, ct);
             return;

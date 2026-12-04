@@ -168,6 +168,14 @@ internal static class TrackingTests
             && await db.TrackingSubscriptions.AnyAsync(x => x.Awb == progressAwb && x.Type == TrackingIntent.Exception && x.Status == "cancelled"),
             "默认配置通过订阅 API 取消异常监控，保留轨迹跟踪");
         await CheckMvcAsync(db, backend, handler, awb, check);
+        var genericHelp = await ProcessAsync("你能干什么？", new("help", [], [], []));
+        check(genericHelp.Status == "skipped" && await db.AutoReplies.AsNoTracking()
+                .AnyAsync(x => x.ReceivedMessageId == genericHelp.Id && x.Mode == "quote"),
+            "泛化能力提问即使被轨迹模型判成 help 也转交普通对话队列");
+        var trackingHelp = await ProcessAsync("怎么订阅轨迹？", new("help", [], [], []));
+        check(trackingHelp.Status == "help" && !await db.AutoReplies.AsNoTracking()
+                .AnyAsync(x => x.ReceivedMessageId == trackingHelp.Id),
+            "明确轨迹用法提问仍由轨迹流程回答");
     }
 
     private static async Task CheckMvcAsync(
