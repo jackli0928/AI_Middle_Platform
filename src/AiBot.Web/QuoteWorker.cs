@@ -510,6 +510,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         if (QuoteIntent.IsPublicInformationQuestion(message.Content)) return "chat";
         if (QuoteIntent.IsInformationQuestion(message.Content)) return "chat";
         if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
+        if (QuoteIntent.IsExecutionRequest(message.Content)) return "quote";
         if (TrackingIntent.IsInformationQuestion(message.Content)) return "chat";
         if (hasOpenQuote && !TrackingIntent.IsExecutionRequest(message.Content)
             && (ConversationRoute.IsQuoteFollowup(message.Content)

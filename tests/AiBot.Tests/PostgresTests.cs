@@ -484,6 +484,34 @@ internal static class PostgresTests
                     check(isolated.ReferencedResultId is null && isolated.ReplyContent.Contains("没有找到", StringComparison.Ordinal)
                         && quoteStub.Arguments.Count == callsBeforeFollowup + 2,
                         "不同发送人不能读取同一会话的报价快照");
+                    async Task<AutoReplyLog> SingaporeTurn(string id, string content)
+                    {
+                        var incoming = new ReceivedMessage(robot.Id, robot.Name, id, id, "singapore-user", "",
+                            "single", "text", content, "{}", null);
+                        await repository.InsertIfNewAsync(incoming, default);
+                        await UntilAsync(async () => await db.AutoReplies.AsNoTracking()
+                            .AnyAsync(x => x.ReceivedMessageId == incoming.Id && x.Status == "accepted"));
+                        return await db.AutoReplies.AsNoTracking().SingleAsync(x => x.ReceivedMessageId == incoming.Id);
+                    }
+                    var singaporeRequest = await SingaporeTurn("singapore-route-request",
+                        "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费");
+                    check(singaporeRequest.Mode == "quote" && singaporeRequest.ReplyContent.Contains("总件数")
+                        && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id
+                            && x.SenderUserId == "singapore-user" && x.Status == "collecting"),
+                        "只指定路线和报价范围的请求进入报价草稿，保留缺项追问");
+                    var callsBeforeSingapore = quoteStub.Arguments.Count;
+                    var singaporeCargo = await SingaporeTurn("singapore-cargo",
+                        "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号");
+                    check(singaporeCargo.Mode == "quote" && quoteStub.Arguments.Count == callsBeforeSingapore + 1
+                        && quoteStub.Arguments.Last().GetProperty("destination").GetString() == "SIN"
+                        && quoteStub.Arguments.Last().GetProperty("origin").GetString() == "SZX,CAN",
+                        "补齐件重尺寸后查询新加坡双起运地价格，不重复进入自由对话");
+                    var callsBeforeRange = quoteStub.Arguments.Count;
+                    var singaporeRange = await SingaporeTurn("singapore-weight-range",
+                        "深圳或广州到新加坡，3托盘，600-750KG左右，5.63cbm，按当前价格查询");
+                    check(singaporeRange.Mode == "quote" && singaporeRange.ReplyContent.Contains("总毛重")
+                        && quoteStub.Arguments.Count == callsBeforeRange,
+                        "重量区间留在本票草稿中确认，不能取上限自动调用报价 API");
                     const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
                     var routeQuote = await AmendTurn("amend-szx-ord", szxOrdInquiry);
                     var routeArguments = quoteStub.Arguments.Last();

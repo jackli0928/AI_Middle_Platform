@@ -19,14 +19,17 @@ public static partial class QuoteInquiryParser
     public static Dictionary<string, object> Parse(string content)
     {
         var fields = new Dictionary<string, object>();
+        var namedAirport = NamedAirportPattern().Matches(content);
+        if (namedAirport.Count == 1) fields["destination"] = namedAirport[0].Groups[1].Value.ToUpperInvariant();
         var destination = DestinationPattern().Matches(content);
         var airportCodes = destination.Cast<Match>().Select(x => x.Groups[1].Value)
             .Where(x => x.Length == 3 && x.All(char.IsAsciiLetter)).Select(x => x.ToUpperInvariant())
             .Distinct(StringComparer.Ordinal).ToArray();
-        if (airportCodes.Length == 1) fields["destination"] = airportCodes[0];
-        else if (airportCodes.Length == 0 && destination.Count == 1)
-            fields["destination"] = destination[0].Groups[1].Value.ToUpperInvariant();
-        else if (destination.Count == 0)
+        if (!fields.ContainsKey("destination") && airportCodes.Length == 1) fields["destination"] = airportCodes[0];
+        else if (!fields.ContainsKey("destination") && airportCodes.Length == 0 && destination.Count == 1
+            && QuoteRouteResolver.Normalize(destination[0].Groups[1].Value) is { } normalizedDestination)
+            fields["destination"] = normalizedDestination;
+        else if (!fields.ContainsKey("destination") && destination.Count == 0)
         {
             var englishDestination = EnglishDestinationPattern().Matches(content);
             if (englishDestination.Count == 1)
@@ -51,6 +54,7 @@ public static partial class QuoteInquiryParser
             fields["piece"] = count;
 
         AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content));
+        if (HasAmbiguousGrossWeight(content)) fields.Remove("gross_weight");
         AddPositiveNumber(fields, "volume", VolumePattern().Matches(content));
         var compact = PriorReferencePattern().IsMatch(content) && !QuoteIntent.IsExplicitNewInquiry(content)
             ? null : CompactCargoPattern().Match(content);
@@ -127,8 +131,15 @@ public static partial class QuoteInquiryParser
             fields[name] = value;
     }
 
+    public static bool HasAmbiguousGrossWeight(string content) => Regex.IsMatch(content,
+        @"(?<![\d.])\d+(?:\.\d+)?\s*(?:-|~|～|至|到)\s*\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     [GeneratedRegex(@"(?:目的地|到|至|飞)\s*[：:]?\s*([A-Za-z]{3}|[\u4e00-\u9fff]{2,12})(?![A-Za-z\u4e00-\u9fff])", RegexOptions.IgnoreCase)]
     private static partial Regex DestinationPattern();
+
+    [GeneratedRegex(@"(?:目的地|到|至|飞)\s*[：:]?\s*[\u4e00-\u9fff]{2,12}\s*([A-Za-z]{3})(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex NamedAirportPattern();
 
     [GeneratedRegex(@"(?<![A-Za-z])to\s+([A-Za-z]{3})(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex EnglishDestinationPattern();

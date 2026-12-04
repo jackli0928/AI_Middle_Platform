@@ -169,7 +169,7 @@ internal static class AutomationTests
         robot.ConfigureAutoReply(true, "quote", false, "", []);
         check(robot.GetModelPriority().Count == 0, "报价模式可以不配置 AI 模型");
         var parsedInquiry = QuoteInquiryParser.Parse("上海到洛杉矶，10件，200kg，2方");
-        check((string)parsedInquiry["destination"] == "洛杉矶" && (int)parsedInquiry["piece"] == 10
+        check((string)parsedInquiry["destination"] == "LAX" && (int)parsedInquiry["piece"] == 10
             && (double)parsedInquiry["gross_weight"] == 200 && (double)parsedInquiry["volume"] == 2,
             "报价 MCP 可从明确格式询价提取必填字段");
         check(!QuoteInquiryParser.Parse("到洛杉矶，10件，200kg").ContainsKey("volume"), "缺失体积时不会猜测报价参数");
@@ -226,12 +226,36 @@ internal static class AutomationTests
             && adjacentBattery.Calls[0]["cargo_type"].Equals("带电"),
             "带电货型和相邻双起运地各自保留，不相互覆盖");
         check(QuoteRouteResolver.ParseAlternativeOrigins("可广州深圳出") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("深圳或者广州到新加坡") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("深圳、广州机场飞到新加坡SIN") == "SZX,CAN"
             && QuoteRouteResolver.ParseAlternativeOrigins("深圳广州都能出") == "SZX,CAN"
             && QuoteRouteResolver.ParseAlternativeOrigins("深圳广州出") == "SZX,CAN"
             && QuoteRouteResolver.ParseAlternativeOrigins("起运地深圳/广州") == "SZX,CAN"
             && QuoteRouteResolver.ParseAlternativeOrigins("货在深圳，广州出") is null
             && QuoteRouteResolver.ParseAlternativeOrigins("不可深圳广州出") is null,
             "双起运地兼容反向、无分隔符和明确起运地，同时不把货在深圳广州出误读为双起运地");
+        const string singaporeRequest = "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费";
+        const string singaporeCargo = "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号";
+        var singaporeFirst = QuoteDialogue.Apply(new QuoteDialogueState(), singaporeRequest, new Dictionary<string, object>());
+        var singaporeSecond = QuoteDialogue.Apply(singaporeFirst.State, singaporeCargo, new Dictionary<string, object>());
+        check(QuoteIntent.IsExecutionRequest(singaporeRequest)
+            && QuoteIntent.IsExecutionRequest(singaporeCargo)
+            && QuoteIntent.IsExecutionRequest("深圳或广州到新加坡，预计12月14日到机场，可以按照当前价格查询。3托盘/750KG/5.63cbm")
+            && !QuoteIntent.IsExecutionRequest("帮我查询价格是怎么计算的？")
+            && !QuoteIntent.IsExecutionRequest("你可以帮我查询价格？")
+            && !QuoteIntent.IsExecutionRequest("把刚才的报价精简一下")
+            && (string)QuoteInquiryParser.Parse(singaporeRequest)["destination"] == "SIN"
+            && singaporeFirst.State.Fields["destination"] == "SIN"
+            && singaporeSecond.Ready && singaporeSecond.Calls[0]["origin"].Equals("SZX,CAN")
+            && singaporeSecond.Calls[0]["destination"].Equals("SIN")
+            && (int)singaporeSecond.Calls[0]["piece"] == 3
+            && (double)singaporeSecond.Calls[0]["gross_weight"] == 750,
+            "空运费请求和带尺寸货物信息进入同票报价流程，同时保留价格规则咨询为对话");
+        var uncertainWeight = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "深圳或广州到新加坡，3托盘，600-750KG左右，5.63cbm，按当前价格查询", new Dictionary<string, object>());
+        check(!uncertainWeight.Ready && uncertainWeight.Question!.Contains("总毛重")
+            && uncertainWeight.State.Fields["destination"] == "SIN",
+            "重量区间只确认总毛重，不把区间上限猜作报价重量");
         var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
         var boxesStep = QuoteDialogue.Apply(new QuoteDialogueState(), boxesInquiry, new Dictionary<string, object>());
         check(boxesStep.Ready && (int)boxesStep.Calls[0]["piece"] == 10

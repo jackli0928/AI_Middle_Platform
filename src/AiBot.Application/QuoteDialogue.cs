@@ -123,6 +123,11 @@ public static class QuoteDialogue
         if (message.Contains("货型不确定", StringComparison.Ordinal)) state.CargoConditions.Clear();
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
+        if (QuoteInquiryParser.HasAmbiguousGrossWeight(message))
+        {
+            patch.Remove("gross_weight");
+            state.Fields.Remove("gross_weight");
+        }
         // Ground the optional MCP date in the current customer's cargo-ready wording, even when the model is unavailable.
         patch.Remove("delivery_time");
         if (QuoteDeliveryDateResolver.IsWithdrawn(message)) state.Fields.Remove("delivery_time");
@@ -277,8 +282,8 @@ public static class QuoteDialogue
         "server_type" => value is "转飞" or "直飞",
         "packing" => value is "托盘" or "卡板" or "超高托盘" or "桶" or "卷" or "袋" or "纸箱" or "木箱" or "框箱" or "捆包" or "散货",
         "customs" => value is "快件" or "9610",
-        "origin" => value.Split(',').All(x => x.Length == 3 && x.All(char.IsLetter)),
-        "destination" => value.Length == 3 && value.All(char.IsLetter) || value.Length is >= 2 and <= 12 && value.All(char.IsLetter),
+        "origin" => value.Split(',').All(x => x.Length == 3 && x.All(char.IsAsciiLetter)),
+        "destination" => value.Length == 3 && value.All(char.IsAsciiLetter),
         _ => true
     };
 }

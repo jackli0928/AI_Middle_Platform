@@ -16,6 +16,7 @@ public static class QuoteRouteResolver
     {
         ["深圳"] = "SZX", ["深圳宝安"] = "SZX",
         ["广州"] = "CAN", ["广州白云"] = "CAN",
+        ["新加坡"] = "SIN",
         ["法兰克福"] = "FRA", ["洛杉矶"] = "LAX"
     };
 
@@ -26,7 +27,7 @@ public static class QuoteRouteResolver
         @"(?<![A-Za-z\-–—→])(?<origin>[A-Za-z]{3})\s*(?:-|–|—|→|->)\s*(?<destination>[A-Za-z]{3})(?![A-Za-z]|\s*(?:-|–|—|→|->)\s*[A-Za-z]{3})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex AlternativeOriginPair = new(
-        @"(?<![A-Za-z])(?<first>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?<separator>\s*(?:[/／,，、]|或|和|与|及)?\s*)(?<second>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?![A-Za-z])",
+        @"(?<![A-Za-z])(?<first>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?<separator>\s*(?:[/／,，、]|或者|或|和|与|及)?\s*)(?<second>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?![A-Za-z])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string? ParseAlternativeOrigins(string content)
@@ -41,9 +42,9 @@ public static class QuoteRouteResolver
             var after = content[(pair.Index + pair.Length)..];
             if (Regex.IsMatch(before, @"(?:不|非|不能|无法)\s*(?:可|可以|从|由)\s*$")) continue;
             var prefix = Regex.IsMatch(before, @"(?:可|可以|可从|可以从|起运地|出发地|始发地|从|由)\s*$");
-            var suffix = Regex.IsMatch(after, @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可)");
+            var suffix = Regex.IsMatch(after, @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可|到|至|飞往|飞到|机场飞)");
             var separator = pair.Groups["separator"].Value.Trim();
-            var explicitChoice = separator is "/" or "／" or "或" or "和" or "与" or "及" or "、";
+            var explicitChoice = separator is "/" or "／" or "或者" or "或" or "和" or "与" or "及" or "、";
             var both = Regex.IsMatch(after, @"^\s*(?:都|均|任一)");
             var adjacent = separator.Length == 0 && !Regex.IsMatch(before, @"(?:货在|货物在|货位于)\s*$");
             if (prefix || suffix && (explicitChoice || both || adjacent)) return "SZX,CAN";

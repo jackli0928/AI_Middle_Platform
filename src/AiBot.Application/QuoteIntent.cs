@@ -28,10 +28,13 @@ public static class QuoteIntent
         && !PriceRequest.IsMatch(content) && !IsStructuredCargo(content)
         && !QuoteInquiryParser.IsCompleteInquiry(content);
 
-    public static bool IsExecutionRequest(string content) => IsStructuredCargo(content)
-        || QuoteInquiryParser.IsCompleteInquiry(content) || IsExplicitNewInquiry(content)
-        || Regex.IsMatch(content, @"(?:帮我|请|我要|给我|麻烦).{0,16}(?:报价|询价|查价|查(?:询|一下)?(?:运价|价格))",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool IsExecutionRequest(string content) => IsInquiry(content) && !IsInformationQuestion(content)
+        && (!BusinessResultConversation.IsFollowup(content) || IsExplicitNewInquiry(content))
+        && (IsStructuredCargo(content) || QuoteInquiryParser.IsCompleteInquiry(content)
+            || IsExplicitNewInquiry(content) || HasCargoProfile(content)
+            || Regex.IsMatch(content,
+                @"(?:只需要|直接|麻烦|请|帮我|我要|给我).{0,40}(?:报|查询|查).{0,24}(?:价|运费)|(?:价|运费).{0,16}(?:查询|查)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     public static bool IsInformationQuestion(string content) => PriceRequest.IsMatch(content)
         && Regex.IsMatch(content, @"怎么|如何|为什么|什么是|规则|公式|计算方式|有哪些|能不能|可不可以",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -43,5 +46,15 @@ public static class QuoteIntent
         return fields.ContainsKey("piece") && fields.ContainsKey("gross_weight")
             && fields.ContainsKey("volume") && (fields.ContainsKey("destination")
                 || Regex.IsMatch(content, @"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.CultureInvariant));
+    }
+
+    private static bool HasCargoProfile(string content)
+    {
+        var fields = QuoteInquiryParser.Parse(content);
+        return (fields.ContainsKey("destination") || Regex.IsMatch(content,
+                @"(?:到|至|飞往|飞到|目的地)\s*(?:[A-Za-z]{3}|[\u4e00-\u9fff]{2,12})",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) && fields.ContainsKey("piece")
+            && fields.ContainsKey("gross_weight")
+            && Regex.IsMatch(content, @"\d\s*[x×*]\s*\d", RegexOptions.CultureInvariant);
     }
 }
