@@ -64,6 +64,7 @@ public interface IAiCompletionClient
 {
     Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct);
     Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct);
+    Task<string> CompleteWebConversationAsync(AiModelEndpoint model, string prompt, string question, CancellationToken ct);
 }
 public interface IImageAiCompletionClient
 {

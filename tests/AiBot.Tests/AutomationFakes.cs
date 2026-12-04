@@ -33,4 +33,6 @@ public sealed class FakeAiClient : IAiCompletionClient
     { Calls.Add(model.Id); Prompts.Enqueue(prompt); return Task.FromResult(Generate(model)); }
     public Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct)
     { Conversations.Enqueue(turns.ToArray()); return CompleteAsync(model, prompt, turns[^1].Content, ct); }
+    public Task<string> CompleteWebConversationAsync(AiModelEndpoint model, string prompt, string question, CancellationToken ct)
+        => CompleteAsync(model, prompt, question, ct);
 }

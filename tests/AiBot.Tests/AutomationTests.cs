@@ -545,6 +545,31 @@ internal static class AutomationTests
             check(request.RootElement.GetProperty("input").GetArrayLength() == 5
                 && request.RootElement.GetProperty("input")[1].GetProperty("role").GetString() == "assistant",
                 "Responses 多轮请求使用正式用户和助手角色");
+        var webModel = new AiModelEndpoint();
+        webModel.Update("联网模型", "阿里云", "https://maas.qianwenaiapi.com/compatible-mode/v1/responses",
+            "qwen4-max", "responses", secrets.Protect("test-key"), true, 15, 1024);
+        check(ChatWebSearchPolicy.NeedsSearch("帮我查一下今天深圳的天气")
+            && !ChatWebSearchPolicy.NeedsSearch("解释一下体积重")
+            && ChatWebSearchPolicy.Supports(webModel) && !ChatWebSearchPolicy.Supports(a),
+            "仅符合实时信息需求及受支持模型时允许自由对话联网");
+        check(ChatWebSearchPolicy.ShouldSearch("chat", "今天深圳天气", true)
+            && !ChatWebSearchPolicy.ShouldSearch("quote", "今天询价", true)
+            && !ChatWebSearchPolicy.ShouldSearch("result", "查一下刚才的报价", true)
+            && !ChatWebSearchPolicy.ShouldSearch("clarify", "最新价格？", true)
+            && !ChatWebSearchPolicy.ShouldSearch("chat", "今天深圳天气", false),
+            "联网权限只开放给启用后的普通自由对话，业务及澄清路径禁止联网");
+        handler.Body = "{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"sources\":[{\"url\":\"https://example.com/weather\"}]}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"深圳天气需以当地气象信息为准。\"}]}]}";
+        var searched = await client.CompleteWebConversationAsync(webModel, "规则", "查今天深圳天气", default);
+        using (var request = JsonDocument.Parse(handler.Request))
+            check(request.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search"
+                && !request.RootElement.GetProperty("store").GetBoolean()
+                && request.RootElement.GetProperty("input").GetString() == "查今天深圳天气"
+                && searched.Contains("https://example.com/weather"),
+                "联网只发送当前自由对话问题，要求可核验来源且禁用服务端存储");
+        handler.Body = "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"猜测天气\"}]}]}";
+        try { await client.CompleteWebConversationAsync(webModel, "", "今天深圳天气", default); check(false, "无来源不得回答实时事实"); }
+        catch (AiCompletionException) { check(true, "联网没有取得来源时拒绝模型猜测"); }
+        handler.Body = "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Responses答案\"}]}]}";
         check(await client.CompleteImageAsync(a, "识别图片", "请报价", ["data:image/png;base64,AA=="], default) == "Responses答案", "Responses 视觉接口可返回识别结果");
         using (var request = JsonDocument.Parse(handler.Request))
             check(request.RootElement.GetProperty("input")[0].GetProperty("content")[0].GetProperty("type").GetString() == "input_text"

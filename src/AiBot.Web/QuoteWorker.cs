@@ -594,10 +594,27 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             var history = ChatConversation.SelectHistory(previous
                 .Select(x => (x.Content, x.ReplyContent, x.ReferencedResultId)), referenced?.Id);
             var conversation = ChatConversation.CreateTurns(history, message.Content);
-            answer = route == "result" && referenced is null
-                ? "当前会话没有找到可引用的业务结果，请重新查询后告诉我想如何处理结果。"
-                : await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>()
-                    .CompleteConversationAsync(model, prompt, conversation, deadline.Token);
+            var webSearch = ChatWebSearchPolicy.ShouldSearch(route, message.Content,
+                configuration?.GetValue<bool>("ChatWebSearch:Enabled") ?? false);
+            if (route == "result" && referenced is null)
+                answer = "当前会话没有找到可引用的业务结果，请重新查询后告诉我想如何处理结果。";
+            else if (webSearch && !ChatWebSearchPolicy.Supports(model))
+                answer = "当前自由对话模型未配置联网搜索能力，无法核验最新信息。";
+            else if (webSearch)
+            {
+                try
+                {
+                    answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>()
+                        .CompleteWebConversationAsync(model, prompt, message.Content, deadline.Token);
+                }
+                catch (Exception ex) when (ex is AiCompletionException or OperationCanceledException or HttpRequestException)
+                {
+                    logger.LogWarning("自由对话 {Id} 联网查询失败（{Type}）。", log.Id, ex.GetType().Name);
+                    answer = "联网查询暂时没有取得可核验的资料，请稍后重试；本次没有用模型记忆推测实时信息。";
+                }
+            }
+            else answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>()
+                .CompleteConversationAsync(model, prompt, conversation, deadline.Token);
             if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException("模型未返回有效文本。");
             answer = AutoReplyService.LimitUtf8(answer, 4096);
             var current = await db.Robots.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.Id, deadline.Token);
