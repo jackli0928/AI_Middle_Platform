@@ -9,7 +9,7 @@ public static class QuoteDeliveryDateResolver
     private static readonly Regex Date = new(@"(?<![\dA-Za-z])(?:(?<year>\d{4})\s*(?:年|[-/.])\s*)?(?:(?<month>\d{1,2})\s*(?:月|[-/.])\s*)?(?<day>\d{1,2})\s*(?:号|日)(?!\d)|(?<![\dA-Za-z])(?:(?<numericYear>\d{4})\s*[-/.]\s*)?(?<numericMonth>\d{1,2})\s*[-/.]\s*(?<numericDay>\d{1,2})(?!\d)|(?<![\dA-Za-z])(?:(?<chineseMonth>[一二三四五六七八九十]{1,3})月)?(?<chineseDay>初?[一二三四五六七八九十]{1,3})(?:号|日)", RegexOptions.Compiled);
     private static readonly Regex Relative = new(@"今天|明天|后天|大后天", RegexOptions.Compiled);
     private static readonly Regex Before = new(@"(?:货(?:物)?(?:好|齐|备好|备齐)?|备货(?:完成)?|交货|出货|提货|到货|cargo\s*ready|ready)(?:时间|日期)?\s*(?:在|于|是|为|到|[:：]|改成|改为|调整到|提前到|推迟到)?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex After = new(@"^\s*(?:货(?:物)?(?:才)?(?:好|齐|备好|备齐)|备好|备齐|ready|可(?:以)?(?:提货|交货|出货|出)|能好|好)(?!时间|日期|吗|么|不)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex After = new(@"^\s*(?:货(?:物)?(?:才)?(?:好|齐|备好|备齐)|备好|备齐|ready|提货|可(?:以)?(?:提货|交货|出货|出)|能好|好)(?!时间|日期|吗|么|不)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Tentative = new(@"(?:预计|预估|大约|可能|也许|待定|不确定|暂定|约)\s*(?:货(?:在|好)?\s*)?$|^\s*(?:左右|前后|待定|不确定|吗|？|\?)", RegexOptions.Compiled);
     private static readonly Regex MonthQualifier = new(@"(?:本月|这个月|下月|下个月)\s*$", RegexOptions.Compiled);
     private static readonly Regex YearQualifier = new(@"明年\s*$", RegexOptions.Compiled);

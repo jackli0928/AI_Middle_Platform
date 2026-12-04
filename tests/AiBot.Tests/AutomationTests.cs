@@ -269,6 +269,7 @@ internal static class AutomationTests
         check(ConversationRoute.IsQuoteFollowup("12月11日提货,只要机场到机场价格")
             && !naturalFollowup.Ready && naturalFollowup.Question!.Contains("总毛重")
             && naturalFollowup.State.CustomerMessages.Count == 2
+            && naturalFollowup.State.Fields.GetValueOrDefault("delivery_time") == "2026-12-11"
             && naturalFollowup.State.Fields["destination"] == "SIN",
             "待补报价的日期与价格范围回复继续关联同一草稿");
         var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
@@ -416,6 +417,7 @@ internal static class AutomationTests
             ["12.5货齐"] = QuoteDeliveryDateResolver.Resolve("12.5货齐", quoteDay) == new DateOnly(2026, 12, 5),
             ["十二月五号货好"] = QuoteDeliveryDateResolver.Resolve("十二月五号货好", quoteDay) == new DateOnly(2026, 12, 5),
             ["六号可提货"] = QuoteDeliveryDateResolver.Resolve("六号可提货", quoteDay) == new DateOnly(2026, 12, 6),
+            ["12月11日提货"] = QuoteDeliveryDateResolver.Resolve("12月11日提货", quoteDay) == new DateOnly(2026, 12, 11),
             ["明天备好"] = QuoteDeliveryDateResolver.Resolve("明天备好", quoteDay) == new DateOnly(2026, 12, 4),
             ["下月6号货好"] = QuoteDeliveryDateResolver.Resolve("下月6号货好", quoteDay) == new DateOnly(2027, 1, 6),
             ["货好日期改成12月6日"] = QuoteDeliveryDateResolver.Resolve("货好日期改成12月6日", quoteDay) == new DateOnly(2026, 12, 6),

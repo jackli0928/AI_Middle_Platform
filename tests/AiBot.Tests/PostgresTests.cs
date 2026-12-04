@@ -530,6 +530,7 @@ internal static class PostgresTests
                     check(naturalFollowup.Mode == "quote" && naturalFollowup.ReplyContent.Contains("总毛重")
                         && quoteStub.Arguments.Count == callsBeforeRange
                         && naturalState?.CustomerMessages.Count == 2
+                        && naturalState.Fields.GetValueOrDefault("delivery_time") == "2026-12-11"
                         && naturalState.CustomerMessages[^1].Contains("12月11日提货", StringComparison.Ordinal),
                         "用户补充日期与报价范围继续写入上一票草稿，不丢上下文");
                     const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
