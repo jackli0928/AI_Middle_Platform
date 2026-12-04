@@ -38,7 +38,7 @@ public static class ConversationRoute
                 ? $"例如回复「{airport} 是目的地，新票」。" : "") + "确认前不会查询运价。";
     }
 
-    public static string Parse(string response)
+    public static string Parse(string response, string? customerMessage = null)
     {
         var value = response.Trim();
         if (value.StartsWith("```", StringComparison.Ordinal))
@@ -52,8 +52,17 @@ public static class ConversationRoute
         if (json.RootElement.ValueKind != JsonValueKind.Object
             || !json.RootElement.TryGetProperty("route", out var route)
             || route.ValueKind != JsonValueKind.String
-            || route.GetString() is not ("quote" or "chat" or "clarify" or "result"))
+            || route.GetString() is not ("quote" or "tracking" or "chat" or "clarify" or "result"))
             throw new JsonException("消息意图格式无效。");
-        return route.GetString()!;
+        var selected = route.GetString()!;
+        if (customerMessage is not null && selected is ("quote" or "tracking"))
+        {
+            if (!json.RootElement.TryGetProperty("evidence", out var evidence)
+                || evidence.ValueKind != JsonValueKind.String
+                || evidence.GetString() is not { Length: > 0 and <= 80 } phrase
+                || !customerMessage.Contains(phrase, StringComparison.OrdinalIgnoreCase))
+                return "clarify";
+        }
+        return selected;
     }
 }

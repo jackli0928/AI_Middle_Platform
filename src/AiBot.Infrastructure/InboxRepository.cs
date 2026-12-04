@@ -32,8 +32,14 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
         if (count == 1 && (m.MessageType is "text" or "image" || m.ProtectedMedia.Length > 0
             || m.MessageType == "mixed" && m.Content.Contains("[图片消息]", StringComparison.Ordinal)))
         {
-            var directQuote = QuoteInquiryParser.IsCompleteInquiry(m.Content)
-                || QuoteIntent.IsExplicitNewInquiry(m.Content);
+            var directQuote = !QuoteIntent.IsInformationQuestion(m.Content)
+                && (QuoteInquiryParser.IsCompleteInquiry(m.Content)
+                    || QuoteIntent.IsExplicitNewInquiry(m.Content));
+            var directTracking = TrackingIntent.IsExplicitOperation(m.Content);
+            var trackingFollowup = !TrackingIntent.IsInformationQuestion(m.Content)
+                && (TrackingIntent.IsLikelyTracking(m.Content)
+                    || m.Content.Contains('@') || m.Content.Contains("这票", StringComparison.Ordinal)
+                    || m.Content.Contains("这个邮箱", StringComparison.Ordinal));
             var resultFollowup = BusinessResultConversation.IsFollowup(m.Content);
             if (m.MessageType == "text" && m.ChatType == "single" && MessageSender.IsHuman(m))
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -41,6 +47,11 @@ public sealed class InboxRepository(BotDbContext db) : IInboxRepository
                     SELECT {m.Id}, r."Id", {m.SenderUserId}, 'queued', '', '', {m.ReceivedAt}
                     FROM ai_bot.robots r
                     WHERE r."Id" = {m.RobotId} AND r."Enabled" AND r."TrackingModelId" IS NOT NULL
+                        AND ({directTracking} OR {trackingFollowup} AND EXISTS (
+                            SELECT 1 FROM ai_bot.tracking_commands previous
+                            WHERE previous."RobotId" = r."Id" AND previous."SenderUserId" = {m.SenderUserId}
+                                AND previous."Status" = 'clarify'
+                                AND previous."CreatedAt" > {m.ReceivedAt.AddHours(-24)}))
                         AND NOT ({directQuote} AND r."AutoReplyEnabled" AND r."ReplyMode" = 'quote')
                         AND NOT ({resultFollowup} AND r."AutoReplyEnabled" AND r."ReplyMode" = 'quote'
                             AND r."ChatFallbackEnabled" AND EXISTS (

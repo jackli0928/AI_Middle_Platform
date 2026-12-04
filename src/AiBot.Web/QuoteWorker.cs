@@ -216,7 +216,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 || QuoteDialogue.IsExplicitNewTicket(message.Content);
             var awaitingTicketChoice = openDraft is not null
                 && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingTicketChoice == true
-                && !freshCompleteInquiry;
+                && !freshCompleteInquiry && !TrackingIntent.IsExecutionRequest(message.Content)
+                && !QuoteIntent.IsPublicInformationQuestion(message.Content)
+                && !QuoteIntent.IsInformationQuestion(message.Content);
             var exitingQuote = robot.ChatFallbackEnabled && openDraft is not null && ConversationRoute.IsExit(message.Content);
             if (exitingQuote)
             {
@@ -231,7 +233,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 : image is { Intent: "unclear" } ? "clarify"
                 : openDraft is not null && JsonSerializer.Deserialize<QuoteDialogueState>(openDraft.StateJson)?.AwaitingImageConfirmation == true ? "quote"
                 : await DecideRouteAsync(scope, db, robot, message, openDraft, ct);
-            if (route is "chat" or "result" && openDraft is not null)
+            if (route is "chat" or "result" or "tracking" && openDraft is not null)
             {
                 foreach (var draftToClose in openDrafts) draftToClose.Supersede();
                 await db.SaveChangesAsync(ct);
@@ -240,6 +242,21 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             {
                 try { await ProcessChatAsync(scope, db, log, robot, message, route, exitingQuote, ct); }
                 finally { prepared.TrySetResult(); }
+                return;
+            }
+            if (route == "tracking")
+            {
+                if (robot.TrackingModelId is null)
+                {
+                    try { await ProcessChatAsync(scope, db, log, robot, message, "clarify", false, ct); }
+                    finally { prepared.TrySetResult(); }
+                    return;
+                }
+                db.TrackingCommands.Add(new TrackingCommand { Id = message.Id, RobotId = robot.Id,
+                    SenderUserId = message.SenderUserId, CreatedAt = message.ReceivedAt });
+                log.Complete("skipped", "", "", "已转交轨迹业务流程。", "route=tracking");
+                await db.SaveChangesAsync(ct);
+                prepared.TrySetResult();
                 return;
             }
             extractionNotes.Add("route=quote");
@@ -490,34 +507,50 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         var hasOpenQuote = openDraft is not null;
         if (!robot.ChatFallbackEnabled || robot.ChatFallbackModelId is null) return "quote";
         if (QuoteIntent.IsStructuredCargo(message.Content) || QuoteInquiryParser.IsCompleteInquiry(message.Content)) return "quote";
-        if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
         if (QuoteIntent.IsPublicInformationQuestion(message.Content)) return "chat";
-        if (hasOpenQuote && (ConversationRoute.IsQuoteFollowup(message.Content)
+        if (QuoteIntent.IsInformationQuestion(message.Content)) return "chat";
+        if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
+        if (TrackingIntent.IsInformationQuestion(message.Content)) return "chat";
+        if (hasOpenQuote && !TrackingIntent.IsExecutionRequest(message.Content)
+            && (ConversationRoute.IsQuoteFollowup(message.Content)
             || QuoteCargoConditions.IsBaseRateApproval(message.Content)
             || QuoteCargoConditions.Scan(message.Content).Count > 0
             || JsonSerializer.Deserialize<QuoteDialogueState>(openDraft!.StateJson)?.CargoConditions
                 .Any(x => x.Key.StartsWith("other:", StringComparison.Ordinal)
                     && message.Content.Contains(x.Label, StringComparison.OrdinalIgnoreCase)) == true)) return "quote";
         if (!hasOpenQuote && BusinessResultConversation.IsFollowup(message.Content)) return "result";
-        if (!hasOpenQuote && !QuoteIntent.IsInquiry(message.Content)) return "chat";
+        if (!hasOpenQuote && !QuoteIntent.IsInquiry(message.Content)
+            && !TrackingIntent.IsLikelyTracking(message.Content)) return "chat";
         var model = await db.AiModels.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.ChatFallbackModelId
             && x.Enabled && x.ProtectedApiKey != "", ct);
-        if (model is null) return "quote";
+        if (model is null) return FallbackRoute(message.Content, hasOpenQuote);
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             var answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|chat|result|clarify\"}。明确要求查询实际运价或补充当前报价条件选 quote；基于已经回复的业务结果要求解释、筛选、比较或改写选 result；普通交流选 chat；业务目的不清楚选 clarify。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
+                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|tracking|chat|result|clarify\",\"evidence\":\"当前消息中支持执行动作的原文片段\"}。明确要求查询实际运价或补充当前报价条件选 quote；明确要求订阅、取消订阅、查询轨迹或推送记录选 tracking；询问如何使用这些功能、政策法规、普通交流选 chat；基于已经回复的业务结果要求解释、筛选、比较或改写选 result；业务目的不清楚选 clarify。只提到机场、货物、订阅等词不代表要执行操作。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
                     + (hasOpenQuote ? "是" : "否"),
                 message.Content, deadline.Token);
-            var route = ConversationRoute.Parse(answer);
+            var route = ConversationRoute.Parse(answer, message.Content);
+            if (route == "tracking" && robot.TrackingModelId is null) return "clarify";
+            if (route == "tracking" && !TrackingIntent.IsLikelyTracking(message.Content)) return "clarify";
+            if (route == "tracking" && !TrackingIntent.IsExecutionRequest(message.Content)) return "chat";
+            if (route == "quote" && !hasOpenQuote && !QuoteIntent.IsExecutionRequest(message.Content)) return "clarify";
             return route;
         }
         catch (Exception ex) when (ex is AiCompletionException or JsonException or OperationCanceledException
             or System.Security.Cryptography.CryptographicException)
-        { return BusinessResultConversation.IsFollowup(message.Content) ? "result"
-            : hasOpenQuote || QuoteIntent.IsInquiry(message.Content) ? "quote" : "chat"; }
+        { return FallbackRoute(message.Content, hasOpenQuote); }
+    }
+
+    private static string FallbackRoute(string content, bool hasOpenQuote)
+    {
+        if (BusinessResultConversation.IsFollowup(content)) return "result";
+        if (QuoteInquiryParser.Parse(content).Count > 0
+            || hasOpenQuote && ConversationRoute.IsQuoteFollowup(content)) return "quote";
+        return QuoteIntent.IsInquiry(content) || TrackingIntent.IsLikelyTracking(content)
+            ? "clarify" : "chat";
     }
 
     private async Task ProcessChatAsync(IServiceScope scope, BotDbContext db, AutoReplyLog log,

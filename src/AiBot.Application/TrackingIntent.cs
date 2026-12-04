@@ -16,6 +16,20 @@ public sealed record TrackingIntent(string Action, string[] Awbs, string[] Email
     public static bool IsLikelyTracking(string value) => Regex.IsMatch(value,
         @"(?<![0-9])[0-9]{3}[\s-]*[0-9]{8}(?![0-9])|轨迹|订阅|监控|推送记录|主单|运单",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool IsExplicitOperation(string value) =>
+        Regex.IsMatch(value, @"(?<![0-9])[0-9]{3}[\s-]*[0-9]{8}(?![0-9])")
+        && Regex.IsMatch(value, @"订阅|取消订阅|停止订阅|监控|盯|跟踪|查询轨迹|查轨迹|查询主单|查主单|推送过哪些节点",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+        && !Regex.IsMatch(value, @"怎么|如何|能否|是否|可不可以|什么是|介绍|示例|比如|假如|如果|会怎样|[？?]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool IsExecutionRequest(string value) =>
+        Regex.IsMatch(value, @"订阅|取消订阅|停止订阅|监控|盯|跟踪|查询轨迹|查轨迹|查询主单|查主单|推送过哪些节点",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+        && !Regex.IsMatch(value, @"怎么|如何|为什么|什么是|介绍|示例|比如|假如|如果|会怎样|能否|是否",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool IsInformationQuestion(string value) => IsLikelyTracking(value)
+        && Regex.IsMatch(value, @"怎么|如何|为什么|什么是|介绍|示例|比如|假如|如果|会怎样|能否|是否",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public static bool IsEmail(string value) => value.Length <= 254 && MailAddress.TryCreate(value, out var address)
         && address.Address == value && !value.Any(char.IsWhiteSpace) && !value.Contains(',');
 

@@ -53,6 +53,12 @@ internal static class TrackingTests
             var message = IncomingMessageParser.Parse(robot.Id, robot.Name, frame.RootElement)!;
             check(await inbox.InsertIfNewAsync(message, default) && !await inbox.InsertIfNewAsync(message, default),
                 "轨迹消息与指令原子入库，重复企微回调被去重");
+            if (!await db.TrackingCommands.AnyAsync(x => x.Id == message.Id))
+            {
+                db.TrackingCommands.Add(new TrackingCommand { Id = message.Id, RobotId = robot.Id,
+                    SenderUserId = message.SenderUserId, CreatedAt = message.ReceivedAt });
+                await db.SaveChangesAsync();
+            }
             ai.Generate = _ => JsonSerializer.Serialize(new { action = intent.Action, awbs = intent.Awbs, emails = intent.Emails, types = intent.Types, routes = intent.Routes?.Select(x => new { awbs = x.Awbs, email = x.Email, type = x.Type }) });
             await processor.ProcessAsync(message.Id, default);
             return await db.TrackingCommands.AsNoTracking().SingleAsync(x => x.Id == message.Id);
@@ -87,9 +93,14 @@ internal static class TrackingTests
         var before = handler.Requests.Count;
         var invalid = await ProcessAsync($"请给 {email} 开启监控", new("subscribe", ["235-98910626"], [email], [TrackingIntent.Track]));
         check(invalid.Status == "clarify" && handler.Requests.Count == before, "模型生成的陌生主单不会触发写接口");
-        var quote = await ProcessAsync("LAX 有什么报价", new("other", [], [], []));
-        check(await db.AutoReplies.AnyAsync(x => x.ReceivedMessageId == quote.Id && x.Mode == "quote" && x.Status == "queued"),
-            "同一机器人可将普通询价交还原报价队列");
+        using (var frame = JsonDocument.Parse(InboxTests.Frame(Guid.NewGuid().ToString(), content: "LAX 有什么报价")))
+        {
+            var quote = IncomingMessageParser.Parse(robot.Id, robot.Name, frame.RootElement)!;
+            await inbox.InsertIfNewAsync(quote, default);
+            check(await db.AutoReplies.AnyAsync(x => x.ReceivedMessageId == quote.Id && x.Mode == "quote" && x.Status == "queued")
+                && !await db.TrackingCommands.AnyAsync(x => x.Id == quote.Id),
+                "普通报价提问直接进入统一消息队列，不先被轨迹模型领取");
+        }
 
         handler.FailWrites = true;
         var uncertain = await ProcessAsync($"重新订阅 {awb}，发到 {email}", new("subscribe", [awb], [email], [TrackingIntent.Track]));
@@ -168,14 +179,15 @@ internal static class TrackingTests
             && await db.TrackingSubscriptions.AnyAsync(x => x.Awb == progressAwb && x.Type == TrackingIntent.Exception && x.Status == "cancelled"),
             "默认配置通过订阅 API 取消异常监控，保留轨迹跟踪");
         await CheckMvcAsync(db, backend, handler, awb, check);
-        var genericHelp = await ProcessAsync("你能干什么？", new("help", [], [], []));
-        check(genericHelp.Status == "skipped" && await db.AutoReplies.AsNoTracking()
-                .AnyAsync(x => x.ReceivedMessageId == genericHelp.Id && x.Mode == "quote"),
-            "泛化能力提问即使被轨迹模型判成 help 也转交普通对话队列");
-        var trackingHelp = await ProcessAsync("怎么订阅轨迹？", new("help", [], [], []));
-        check(trackingHelp.Status == "help" && !await db.AutoReplies.AsNoTracking()
-                .AnyAsync(x => x.ReceivedMessageId == trackingHelp.Id),
-            "明确轨迹用法提问仍由轨迹流程回答");
+        foreach (var text in new[] { "你能干什么？", "怎么订阅轨迹？" })
+        {
+            using var frame = JsonDocument.Parse(InboxTests.Frame(Guid.NewGuid().ToString(), content: text));
+            var question = IncomingMessageParser.Parse(robot.Id, robot.Name, frame.RootElement)!;
+            await inbox.InsertIfNewAsync(question, default);
+            check(await db.AutoReplies.AsNoTracking().AnyAsync(x => x.ReceivedMessageId == question.Id && x.Mode == "quote")
+                && !await db.TrackingCommands.AnyAsync(x => x.Id == question.Id),
+                "说明性提问先进入统一消息队列：" + text);
+        }
     }
 
     private static async Task CheckMvcAsync(

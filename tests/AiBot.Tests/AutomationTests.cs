@@ -21,6 +21,7 @@ internal static class AutomationTests
             && QuoteIntent.IsPublicInformationQuestion("帮我查询深圳机场出口电子烟的清关要求")
             && QuoteIntent.IsPublicInformationQuestion("请查询近期航空货运政策")
             && !QuoteIntent.IsPublicInformationQuestion("电子烟从深圳发 LAX，2件100kg1方，请报价")
+            && QuoteIntent.IsInformationQuestion("帮我查询价格是怎么计算的？")
             && QuoteIntent.IsExplicitNewInquiry("帮我查询这一票的价格")
             && QuoteIntent.IsInquiry("请帮我报价") && QuoteIntent.IsInquiry("目的地 LAX，10件，200kg，2方")
             && QuoteIntent.IsInquiry("还差 2 CBM") && QuoteIntent.IsInquiry("FMO 97 CTN"), "普通对话与明确询价分流");
@@ -77,6 +78,12 @@ internal static class AutomationTests
             "普通新话题切断旧报价上下文，报价追问和连续普通对话各自保留相关历史");
         check(ConversationRoute.Parse("{\"route\":\"chat\"}") == "chat"
             && ConversationRoute.Parse("{\"route\":\"quote\"}") == "quote"
+            && ConversationRoute.Parse("{\"route\":\"tracking\",\"evidence\":\"订阅\"}", "帮我订阅轨迹") == "tracking"
+            && ConversationRoute.Parse("{\"route\":\"quote\",\"evidence\":\"不存在\"}", "查运价") == "clarify"
+            && TrackingIntent.IsExplicitOperation("帮我订阅 545-98910626 的轨迹")
+            && !TrackingIntent.IsExplicitOperation("怎么订阅 545-98910626 的轨迹？")
+            && TrackingIntent.IsInformationQuestion("怎么订阅轨迹？")
+            && !TrackingIntent.IsInformationQuestion("帮我订阅这票轨迹")
             && ConversationRoute.Parse("{\"route\":\"result\"}") == "result"
             && ConversationRoute.Parse("```json\n{\"route\":\"clarify\"}\n```") == "clarify"
             && ConversationRoute.IsExit("换个话题") && ConversationRoute.IsExit("取消这票报价")

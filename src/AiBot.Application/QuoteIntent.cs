@@ -28,6 +28,14 @@ public static class QuoteIntent
         && !PriceRequest.IsMatch(content) && !IsStructuredCargo(content)
         && !QuoteInquiryParser.IsCompleteInquiry(content);
 
+    public static bool IsExecutionRequest(string content) => IsStructuredCargo(content)
+        || QuoteInquiryParser.IsCompleteInquiry(content) || IsExplicitNewInquiry(content)
+        || Regex.IsMatch(content, @"(?:帮我|请|我要|给我|麻烦).{0,16}(?:报价|询价|查价|查(?:询|一下)?(?:运价|价格))",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool IsInformationQuestion(string content) => PriceRequest.IsMatch(content)
+        && Regex.IsMatch(content, @"怎么|如何|为什么|什么是|规则|公式|计算方式|有哪些|能不能|可不可以",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public static bool IsStructuredCargo(string content)
     {
         if (BusinessResultConversation.IsFollowup(content) && !IsExplicitNewInquiry(content)) return false;
