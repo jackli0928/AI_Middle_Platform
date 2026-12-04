@@ -8,10 +8,13 @@ public static class QuoteIntent
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BusinessTerms = new(@"报价|询价|查价|运价|空运|货运|运费|运到|发往|目的地|起运地|毛重|体积|\b(?:CBM|KGS?|M3|CTN|PKG|PCS)\b|\d+\s*(?:件|托|箱|方|公斤|千克)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex ExplicitNewInquiry = new(@"新询价|新的一票|另一票|另外一票|重新询价|重新报价|(?:请|帮我|我要)\s*(?:帮我)?\s*(?:查询|查价|询价|报价|查一下)(?:这一票|这票|最新|运价|价格)?",
+    private static readonly Regex ExplicitNewInquiry = new(@"新询价|新的一票|另一票|另外一票|重新询价|重新报价|(?:请|帮我|我要)\s*(?:帮我)?\s*(?:查价|询价|报价|(?:查询|查一下)(?:这一票|这票|最新)?(?:的)?(?:运价|价格|报价))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex PriorResultReference = new(@"刚才|上面|上一份|前一份|之前|那条报价", RegexOptions.Compiled);
     private static readonly Regex Requery = new(@"重新|最新|再查|新询价|新的一票|另一票|另外一票", RegexOptions.Compiled);
+    private static readonly Regex PublicInformation = new(@"清关(?:要求|规定|政策|规则)|通关(?:要求|规定|政策|规则)|(?:机场|航空|货运|出口|进口).{0,12}(?:政策|法规|规定|要求)|天气|新闻|预警",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex PriceRequest = new(@"报价|询价|查价|运价|运费|价格|多少钱|费率", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static bool IsExplicitNewInquiry(string content) => ExplicitNewInquiry.IsMatch(content)
         && !TrackingIntent.IsLikelyTracking(content)
@@ -20,6 +23,10 @@ public static class QuoteIntent
     public static bool IsInquiry(string content) => QuoteInquiryParser.IsCompleteInquiry(content)
         || (!(CapabilityQuestion.IsMatch(content.Trim()) && QuoteInquiryParser.Parse(content).Count == 0)
             && BusinessTerms.IsMatch(content));
+
+    public static bool IsPublicInformationQuestion(string content) => PublicInformation.IsMatch(content)
+        && !PriceRequest.IsMatch(content) && !IsStructuredCargo(content)
+        && !QuoteInquiryParser.IsCompleteInquiry(content);
 
     public static bool IsStructuredCargo(string content)
     {

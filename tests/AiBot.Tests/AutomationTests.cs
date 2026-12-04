@@ -15,6 +15,13 @@ internal static class AutomationTests
     {
         check(!QuoteIntent.IsInquiry("你好，今天怎么样？") && !QuoteIntent.IsInquiry("你能做什么？")
             && !QuoteIntent.IsInquiry("你可以帮我查询价格？")
+            && !QuoteIntent.IsExplicitNewInquiry("帮我查询深圳机场出口电子烟的清关要求")
+            && !QuoteIntent.IsInquiry("帮我查询深圳机场出口电子烟的清关要求")
+            && !QuoteIntent.IsExplicitNewInquiry("请查询近期航空货运政策")
+            && QuoteIntent.IsPublicInformationQuestion("帮我查询深圳机场出口电子烟的清关要求")
+            && QuoteIntent.IsPublicInformationQuestion("请查询近期航空货运政策")
+            && !QuoteIntent.IsPublicInformationQuestion("电子烟从深圳发 LAX，2件100kg1方，请报价")
+            && QuoteIntent.IsExplicitNewInquiry("帮我查询这一票的价格")
             && QuoteIntent.IsInquiry("请帮我报价") && QuoteIntent.IsInquiry("目的地 LAX，10件，200kg，2方")
             && QuoteIntent.IsInquiry("还差 2 CBM") && QuoteIntent.IsInquiry("FMO 97 CTN"), "普通对话与明确询价分流");
         var mxpFields = QuoteInquiryParser.Parse("MXP数据增加到3pallets/808kgs/2.6cbm");
@@ -549,6 +556,7 @@ internal static class AutomationTests
         webModel.Update("联网模型", "阿里云", "https://maas.qianwenaiapi.com/compatible-mode/v1/responses",
             "qwen4-max", "responses", secrets.Protect("test-key"), true, 15, 1024);
         check(ChatWebSearchPolicy.NeedsSearch("帮我查一下今天深圳的天气")
+            && ChatWebSearchPolicy.NeedsSearch("帮我查询深圳机场出口电子烟的清关要求")
             && !ChatWebSearchPolicy.NeedsSearch("解释一下体积重")
             && ChatWebSearchPolicy.Supports(webModel) && !ChatWebSearchPolicy.Supports(a),
             "仅符合实时信息需求及受支持模型时允许自由对话联网");

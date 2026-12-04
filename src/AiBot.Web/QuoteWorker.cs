@@ -491,6 +491,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         if (!robot.ChatFallbackEnabled || robot.ChatFallbackModelId is null) return "quote";
         if (QuoteIntent.IsStructuredCargo(message.Content) || QuoteInquiryParser.IsCompleteInquiry(message.Content)) return "quote";
         if (QuoteIntent.IsExplicitNewInquiry(message.Content)) return "quote";
+        if (QuoteIntent.IsPublicInformationQuestion(message.Content)) return "chat";
         if (hasOpenQuote && (ConversationRoute.IsQuoteFollowup(message.Content)
             || QuoteCargoConditions.IsBaseRateApproval(message.Content)
             || QuoteCargoConditions.Scan(message.Content).Count > 0
