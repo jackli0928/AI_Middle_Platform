@@ -610,7 +610,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 }
                 catch (Exception ex) when (ex is AiCompletionException or OperationCanceledException or HttpRequestException)
                 {
-                    logger.LogWarning("自由对话 {Id} 联网查询失败（{Type}）。", log.Id, ex.GetType().Name);
+                    logger.LogWarning("自由对话 {Id} 联网查询失败（{Type}：{Reason}）。", log.Id,
+                        ex.GetType().Name, ex is AiCompletionException ? ex.Message : "连接或超时");
                     answer = "联网查询暂时没有取得可核验的资料，请稍后重试；本次没有用模型记忆推测实时信息。";
                 }
             }

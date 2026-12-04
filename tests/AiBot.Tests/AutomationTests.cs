@@ -571,6 +571,7 @@ internal static class AutomationTests
         using (var request = JsonDocument.Parse(handler.Request))
             check(request.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search"
                 && !request.RootElement.GetProperty("store").GetBoolean()
+                && request.RootElement.GetProperty("max_output_tokens").GetInt32() >= 4096
                 && request.RootElement.GetProperty("input").GetString() == "查今天深圳天气"
                 && searched.Contains("https://example.com/weather"),
                 "联网只发送当前自由对话问题，要求可核验来源且禁用服务端存储");

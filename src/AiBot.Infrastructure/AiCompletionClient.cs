@@ -63,7 +63,7 @@ public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets
                 }, max_tokens = model.MaxOutputTokens, stream = false });
         }
         else if (webSearch) request.Content = JsonContent.Create(new { model = model.ModelId, instructions,
-            input = message, tools = new[] { new { type = "web_search" } }, max_output_tokens = Math.Max(model.MaxOutputTokens, 2500),
+            input = message, tools = new[] { new { type = "web_search" } }, max_output_tokens = Math.Max(model.MaxOutputTokens, 4096),
             store = false });
         else request.Content = model.ApiStyle == "responses"
             ? turns is null
