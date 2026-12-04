@@ -557,6 +557,10 @@ internal static class AutomationTests
             check(request.RootElement.GetProperty("messages")[1].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString() == "data:image/png;base64,AA==",
                 "Chat 图片使用多模态消息格式传递");
         var mediaKey = Enumerable.Range(1, 32).Select(x => (byte)x).ToArray();
+        check(ImageInputService.IsAllowedImageHost("ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com")
+            && !ImageInputService.IsAllowedImageHost("evil.cos.ap-guangzhou.myqcloud.com")
+            && !ImageInputService.IsAllowedImageHost("ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com.evil.test"),
+            "允许企微图片 COS 域名且拒绝相似伪造域名");
         var mediaBytes = Encoding.UTF8.GetBytes("测试图片内容");
         var padLength = 32 - mediaBytes.Length % 32;
         var paddedMedia = mediaBytes.Concat(Enumerable.Repeat((byte)padLength, padLength)).ToArray();

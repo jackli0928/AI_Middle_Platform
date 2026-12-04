@@ -164,7 +164,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     or HttpRequestException or OperationCanceledException or System.Security.Cryptography.CryptographicException
                     or KeyNotFoundException or InvalidOperationException or FormatException)
                 {
-                    logger.LogWarning("图片消息 {Id} 识别失败（{Type}）。", message.Id, ex.GetType().Name);
+                    logger.LogWarning("图片消息 {Id} 识别失败（{Type}，{Reason}）。", message.Id, ex.GetType().Name,
+                        ex is InvalidDataException ? ex.Message : "请检查下载、解密或模型服务");
                     await ReplyImageNoticeAsync(db, log, robot, message,
                         "图片暂时无法识别，请重新发送清晰图片，或直接用文字提供目的地、件数、总毛重和总体积。", ct);
                     return;

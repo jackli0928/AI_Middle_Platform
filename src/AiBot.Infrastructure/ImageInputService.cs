@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AiBot.Application;
 using AiBot.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -73,9 +74,7 @@ public sealed class ImageInputService(HttpClient http, ISecretProtector secrets,
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
             || uri.UserInfo.Length > 0 || uri.HostNameType != UriHostNameType.Dns
-            || !(uri.Host.EndsWith(".qq.com", StringComparison.OrdinalIgnoreCase)
-                || uri.Host.EndsWith(".qpic.cn", StringComparison.OrdinalIgnoreCase)
-                || uri.Host.EndsWith(".weixin.qq.com", StringComparison.OrdinalIgnoreCase)))
+            || !IsAllowedImageHost(uri.Host))
             throw new InvalidDataException("图片下载地址不在允许范围内。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -93,6 +92,13 @@ public sealed class ImageInputService(HttpClient http, ISecretProtector secrets,
         }
         return output.ToArray();
     }
+
+    public static bool IsAllowedImageHost(string host) =>
+        host.EndsWith(".qq.com", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".qpic.cn", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".weixin.qq.com", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(host, @"^ww-aibot-img-[0-9]+\.cos\.[a-z0-9-]+\.myqcloud\.com$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string? ImageMime(byte[] bytes) => bytes.Length >= 12
         ? bytes.AsSpan(0, 3).SequenceEqual(new byte[] { 0xFF, 0xD8, 0xFF }) ? "image/jpeg"
