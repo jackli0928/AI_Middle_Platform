@@ -55,7 +55,8 @@ public static partial class QuoteInquiryParser
         if (selected is not null && int.TryParse(selected.Groups[1].Value, out var count) && count > 0)
             fields["piece"] = count;
 
-        AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content));
+        AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content).Cast<Match>()
+            .Where(match => !IsVolumetricWeight(content, match)));
         if (!fields.ContainsKey("gross_weight"))
             AddPositiveNumber(fields, "gross_weight", TotalWeightWithPerPiecePattern().Matches(content));
         if (HasAmbiguousGrossWeight(content)) fields.Remove("gross_weight");
@@ -138,13 +139,18 @@ public static partial class QuoteInquiryParser
             .Where(match => !KnownPieceUnitPattern().IsMatch(match.Value)
                 && !QuoteRouteResolver.IsNonAirportToken(match.Value))
             .ToArray();
-        return airports.Length == 1 && WeightPattern().Matches(content).Count == 1
+        return airports.Length == 1 && WeightPattern().Matches(content).Cast<Match>()
+                .Count(match => !IsVolumetricWeight(content, match)) == 1
             && VolumePattern().Matches(content).Count == 1 ? code : null;
     }
 
-    private static void AddPositiveNumber(Dictionary<string, object> fields, string name, MatchCollection matches)
+    private static bool IsVolumetricWeight(string content, Match match) => Regex.IsMatch(content[..match.Index],
+        @"(?:体积重(?:量)?|材积重|容积重|泡重|抛重|计费重)\s*[:：]?\s*$", RegexOptions.IgnoreCase);
+
+    private static void AddPositiveNumber(Dictionary<string, object> fields, string name, IEnumerable<Match> matches)
     {
-        if (matches.Count == 1 && double.TryParse(matches[0].Groups[1].Value, NumberStyles.AllowDecimalPoint,
+        var candidates = matches.Take(2).ToArray();
+        if (candidates.Length == 1 && double.TryParse(candidates[0].Groups[1].Value, NumberStyles.AllowDecimalPoint,
             CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) && value > 0)
             fields[name] = value;
     }

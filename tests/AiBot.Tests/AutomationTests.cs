@@ -442,6 +442,14 @@ internal static class AutomationTests
             && ctnStep.Calls[0]["piece"].Equals(97),
             "单一前置机场码加完整货物数据可直接识别目的地和件数");
         var jfkInquiry = "JFK，4PKGS/590KGS/3.867CBM\n181.8x112x85CMX2,\n307X22X30CM X2., 电子卡内置锂电池";
+        var sinInquiry = "SIN 1CASE / 80KG / 0.08CBM (体积重13.36KG) / 船配件 / 68 x 43 x 28 cm";
+        var sinFields = QuoteInquiryParser.Parse(sinInquiry);
+        var sinStep = QuoteDialogue.Apply(new QuoteDialogueState(), sinInquiry, new Dictionary<string, object>());
+        check(QuoteInquiryParser.IsCompleteInquiry(sinInquiry) && sinStep.Ready
+            && (string)sinFields["destination"] == "SIN" && (double)sinFields["gross_weight"] == 80
+            && (string)sinStep.Calls[0]["destination"] == "SIN"
+            && (double)sinStep.Calls[0]["gross_weight"] == 80,
+            "体积重另列时仍识别唯一机场码和实际毛重");
         var jfkWithoutModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, new Dictionary<string, object>());
         var jfkPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"JFK\",\"evidence\":\"JFK\"}}}", jfkInquiry);
         var jfkWithModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, jfkPatch);
