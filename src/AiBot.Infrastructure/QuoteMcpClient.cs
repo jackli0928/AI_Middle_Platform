@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using AiBot.Application;
 using Microsoft.Extensions.Configuration;
 
 namespace AiBot.Infrastructure;
@@ -150,6 +151,10 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             && (origin.ValueKind != JsonValueKind.String
                 || !origin.GetString()!.Split(',').All(IsCode)))
             throw new QuoteMcpInputException(["origin"]);
+        if (arguments.TryGetProperty("company_code", out var companyCode) && companyCode.ValueKind != JsonValueKind.Null
+            && (companyCode.ValueKind != JsonValueKind.String
+                || AirlineCodeResolver.NormalizeCodes(companyCode.GetString()) != companyCode.GetString()))
+            throw new QuoteMcpInputException(["company_code"]);
     }
 
     private async Task<string> QuoteStdioAsync(string tool, JsonElement arguments, CancellationToken ct,

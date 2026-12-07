@@ -13,6 +13,31 @@ internal static class AutomationTests
 {
     public static async Task RunAsync(Action<bool, string> check)
     {
+        check(AirlineCodeResolver.ParsePositive("只看国航、南航") == "CA,CZ"
+            && AirlineCodeResolver.ParsePositive("只看 QR/TK 报价") == "QR,TK"
+            && AirlineCodeResolver.ParsePositive("不走国航，改走南航") == "CZ"
+            && AirlineCodeResolver.ParsePositive("航司 AA/BA") == "AA,BA"
+            && AirlineCodeResolver.ParsePositive("LAX 2件80kg 0.3cbm") is null
+            && AirlineCodeResolver.ParsePositive("是否可以走国航？") is null
+            && AirlineCodeResolver.NormalizeCodes(" ca, CZ,ca ") == "CA,CZ"
+            && AirlineCodeResolver.NormalizeCodes("CA,,CZ") is null,
+            "航司中文名及二字码提取、否定与参数校验");
+        var modelAirline = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"company_code\":{\"value\":\"CA,CZ\",\"evidence\":\"国航、南航\"}}}", "国航、南航");
+        var inventedAirline = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"company_code\":{\"value\":\"QR\",\"evidence\":\"国航\"}}}", "国航");
+        check((string)modelAirline["company_code"] == "CA,CZ" && !inventedAirline.ContainsKey("company_code"),
+            "模型航司转换必须有当前消息证据且与已确认映射一致");
+        var airlineFirst = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，国航或南航，请报价",
+            new Dictionary<string, object>());
+        check(airlineFirst.Ready && (string)airlineFirst.Calls[0]["company_code"] == "CA,CZ", "中文航司筛选透传");
+        var airlineChanged = QuoteDialogue.Apply(airlineFirst.State, "更正只看 QR/TK", new Dictionary<string, object>());
+        check(airlineChanged.Ready && (string)airlineChanged.Calls[0]["company_code"] == "QR,TK", "本票航司筛选更正");
+        var airlineCleared = QuoteDialogue.Apply(airlineChanged.State, "航司不限", new Dictionary<string, object>());
+        check(airlineCleared.Ready && !airlineCleared.Calls[0].ContainsKey("company_code"), "本票取消航司筛选");
+        var airlineAbsent = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，请报价",
+            new Dictionary<string, object>());
+        check(airlineAbsent.Ready && !airlineAbsent.Calls[0].ContainsKey("company_code"), "未指定航司时保持默认查询");
         check(!QuoteIntent.IsInquiry("你好，今天怎么样？") && !QuoteIntent.IsInquiry("你能做什么？")
             && !QuoteIntent.IsInquiry("你可以帮我查询价格？")
             && !QuoteIntent.IsExplicitNewInquiry("帮我查询深圳机场出口电子烟的清关要求")
@@ -50,6 +75,86 @@ internal static class AutomationTests
         check(ordStep.Ready && (string)ordStep.Calls[0]["destination"] == "ORD"
             && (int)ordStep.Calls[0]["piece"] == 4,
             "紧凑新询价进入独立报价草稿并生成 ORD 查询参数");
+        const string optionalFieldsInquiry = "25件 / 6375kg / 44.5方，尺寸 1.02×1.02×1.71，目的站 ORD，8号操作。";
+        var optionalFieldsStep = QuoteDialogue.Apply(new QuoteDialogueState(), optionalFieldsInquiry,
+            new Dictionary<string, object>());
+        check(QuoteInquiryParser.IsCompleteInquiry(optionalFieldsInquiry)
+            && QuoteIntent.IsStructuredCargo(optionalFieldsInquiry)
+            && optionalFieldsStep.Ready
+            && optionalFieldsStep.Calls[0]["destination"].Equals("ORD")
+            && !optionalFieldsStep.Calls[0].ContainsKey("origin")
+            && !optionalFieldsStep.Calls[0].ContainsKey("delivery_time"),
+            "目的地件重体积齐全时直接询价，不追问可选起运地或货好时间");
+        const string actualOptionalFieldsInquiry = "25/6375/ 44.5方   1.02*1.02*1.71*25  ORD  8号操作吧  看看价格";
+        var actualOptionalFieldsStep = QuoteDialogue.Apply(new QuoteDialogueState(), actualOptionalFieldsInquiry,
+            new Dictionary<string, object>());
+        check(QuoteInquiryParser.IsCompleteInquiry(actualOptionalFieldsInquiry)
+            && QuoteIntent.IsStructuredCargo(actualOptionalFieldsInquiry)
+            && actualOptionalFieldsStep.Ready
+            && actualOptionalFieldsStep.Calls[0]["destination"].Equals("ORD")
+            && actualOptionalFieldsStep.Calls[0]["piece"].Equals(25)
+            && actualOptionalFieldsStep.Calls[0]["gross_weight"].Equals(6375d)
+            && actualOptionalFieldsStep.Calls[0]["volume"].Equals(44.5d)
+            && !actualOptionalFieldsStep.Calls[0].ContainsKey("origin")
+            && !actualOptionalFieldsStep.Calls[0].ContainsKey("delivery_time"),
+            "真实简写询价在未给起运地和货好时间时直接查价");
+        check(!QuoteInquiryParser.IsCompleteInquiry("25/6375/44.5方，SZX起飞，看看价格")
+            && !QuoteInquiryParser.IsCompleteInquiry("25/6375/44.5方，SZX ORD 哪个便宜")
+            && !QuoteInquiryParser.IsCompleteInquiry("刚才那票 ORD 25/6375/44.5方，哪个方案便宜"),
+            "简写货量不把起运地、多个机场或旧结果追问当作新票目的地");
+        const string optionalDateInquiry = "PVG TO JED 3.43CBM/1433KGS(1:418KGS)/3PLT 普货\n146*91*74CM\n181*91*74CM*2看看上海飞的运费";
+        var optionalDateStep = QuoteDialogue.Apply(new QuoteDialogueState(), optionalDateInquiry,
+            new Dictionary<string, object>());
+        check(QuoteInquiryParser.IsCompleteInquiry(optionalDateInquiry)
+            && QuoteIntent.IsStructuredCargo(optionalDateInquiry)
+            && optionalDateStep.Ready
+            && optionalDateStep.Calls[0]["destination"].Equals("JED")
+            && optionalDateStep.Calls[0]["gross_weight"].Equals(1433d)
+            && !optionalDateStep.Calls[0].ContainsKey("delivery_time"),
+            "完整询价包含运费措辞时也直达报价，不追问货好时间");
+        const string directFlightInquiry = "urc 直飞ist ，总件数4个木箱总毛重2000kg，总体积4cbm ，单件尺寸长宽高各1米。近期什么价格";
+        var directFlightPatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"origin\":{\"value\":\"URC\",\"evidence\":\"urc 直飞ist\"},\"piece\":{\"value\":4,\"evidence\":\"总件数4个木箱\",\"unit_kind\":\"box\"}}}",
+            directFlightInquiry);
+        var directFlightStep = QuoteDialogue.Apply(new QuoteDialogueState(), directFlightInquiry, directFlightPatch);
+        check(!QuoteInquiryParser.IsCompleteInquiry(directFlightInquiry)
+            && !QuoteIntent.IsStructuredCargo(directFlightInquiry)
+            && QuoteIntent.IsExecutionRequest(directFlightInquiry)
+            && directFlightPatch["piece"].Equals(4)
+            && directFlightStep.Ready
+            && directFlightStep.Calls[0]["origin"].Equals("URC")
+            && directFlightStep.Calls[0]["destination"].Equals("IST")
+            && directFlightStep.Calls[0]["piece"].Equals(4)
+            && directFlightStep.Calls[0]["gross_weight"].Equals(2000d)
+            && directFlightStep.Calls[0]["volume"].Equals(4d)
+            && !directFlightStep.Calls[0].ContainsKey("delivery_time"),
+            "真实直飞询价由通用报价意图放行，AI 凭原文提取木箱件数和起运地");
+        var boxedPatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"piece\":{\"value\":4,\"evidence\":\"4个加固纸箱\",\"unit_kind\":\"box\"}}}",
+            "LAX，4个加固纸箱/80kg/0.3cbm");
+        var flightPatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"piece\":{\"value\":4,\"evidence\":\"4个航班\",\"unit_kind\":\"box\"}}}",
+            "LAX，4个航班/80kg/0.3cbm");
+        check(boxedPatch["piece"].Equals(4) && !flightPatch.ContainsKey("piece")
+            && !QuoteIntent.IsStructuredCargo("订阅 LHR 轨迹，2件150KG，1.5CBM")
+            && !QuoteIntent.IsExecutionRequest("订阅 LHR 轨迹，2件150KG，1.5CBM")
+            && QuoteIntent.IsExecutionRequest("目的地 LAX，4个木箱，2000kg，2cbm")
+            && QuoteIntent.IsInquiry("目的地 IST，4个木箱总毛重2000kg，报价看下")
+            && !QuoteIntent.IsExecutionRequest("目的地 IST，4个木箱总毛重2000kg，报价看下")
+            && !QuoteIntent.IsExecutionRequest("空运价格怎么计算？"),
+            "AI 提取不同包装表达需证据，部分询价留在报价流程，轨迹和说明性提问不误入报价");
+        const string schemeInquiry = "广州 或者 深圳机场，直飞 或者转飞方式，要达到 巴西GRU机场 有方案吗";
+        var schemePatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{\"origin\":{\"value\":\"SZX,CAN\",\"evidence\":\"广州 或者 深圳机场\"},\"destination\":{\"value\":\"GRU\",\"evidence\":\"巴西GRU机场\"}}}",
+            schemeInquiry);
+        var schemeStep = QuoteDialogue.Apply(new QuoteDialogueState(), schemeInquiry, schemePatch);
+        check(!QuoteIntent.IsInquiry(schemeInquiry)
+            && ConversationRoute.Parse("{\"route\":\"quote\",\"evidence\":\"有方案吗\"}", schemeInquiry) == "quote"
+            && schemeStep.State.Fields.GetValueOrDefault("origin") == "SZX,CAN"
+            && schemeStep.State.Fields.GetValueOrDefault("destination") == "GRU"
+            && !schemeStep.Ready && schemeStep.Question!.Contains("总件数")
+            && schemeStep.Question.Contains("总毛重") && schemeStep.Question.Contains("总体积"),
+            "航线方案请求由模型意图进入报价草稿，只追问件重体");
         const string szxOrdInquiry = "SZX-ORD 4/4811/4.02 141*102*70，帮我查询这一票的价格";
         var szxOrdStep = QuoteDialogue.Apply(new QuoteDialogueState(), szxOrdInquiry, new Dictionary<string, object>());
         check(QuoteInquiryParser.IsCompleteInquiry(szxOrdInquiry)
@@ -418,6 +523,8 @@ internal static class AutomationTests
             ["十二月五号货好"] = QuoteDeliveryDateResolver.Resolve("十二月五号货好", quoteDay) == new DateOnly(2026, 12, 5),
             ["六号可提货"] = QuoteDeliveryDateResolver.Resolve("六号可提货", quoteDay) == new DateOnly(2026, 12, 6),
             ["12月11日提货"] = QuoteDeliveryDateResolver.Resolve("12月11日提货", quoteDay) == new DateOnly(2026, 12, 11),
+            ["11号珠海提货"] = QuoteDeliveryDateResolver.Resolve("11号珠海提货", quoteDay) == new DateOnly(2026, 12, 11),
+            ["11号在珠海仓提货"] = QuoteDeliveryDateResolver.Resolve("11号在珠海仓提货", quoteDay) == new DateOnly(2026, 12, 11),
             ["明天备好"] = QuoteDeliveryDateResolver.Resolve("明天备好", quoteDay) == new DateOnly(2026, 12, 4),
             ["下月6号货好"] = QuoteDeliveryDateResolver.Resolve("下月6号货好", quoteDay) == new DateOnly(2027, 1, 6),
             ["货好日期改成12月6日"] = QuoteDeliveryDateResolver.Resolve("货好日期改成12月6日", quoteDay) == new DateOnly(2026, 12, 6),
@@ -435,6 +542,8 @@ internal static class AutomationTests
             && QuoteDeliveryDateResolver.Resolve("预计货12月5号好", quoteDay) is null
             && QuoteDeliveryDateResolver.Resolve("货预计12月5号好", quoteDay) is null
             && QuoteDeliveryDateResolver.Resolve("明天航班起飞", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("11号如果珠海提货", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("11号航班，珠海提货", quoteDay) is null
             && QuoteDeliveryDateResolver.Resolve("5号货好，6号货好", quoteDay) is null,
             "不把无关、无效、含糊或冲突的日期填入货好时间");
         var actualReadyDate = QuoteDeliveryDateResolver.Today.AddDays(2);
@@ -443,6 +552,13 @@ internal static class AutomationTests
         check(actualReadyQuote.Ready && actualReadyQuote.Calls[0]["delivery_time"].Equals(actualReadyDate.ToString("yyyy-MM-dd"))
             && actualReadyQuote.Calls[0]["all_content"].Equals(actualReadyInquiry),
             "真实格式询价在模型不可用时仍把货好日期传入 MCP，保留完整原文");
+        var pickupDay = QuoteDeliveryDateResolver.Today.AddDays(7);
+        var pickupInquiry = $"询空运方案价格，要深圳、广州飞出的，{pickupDay.Day}号珠海提货   3托盘 /750KG/  110*110*155cm 去新加坡  美容仪配件无电池电机.";
+        var pickupQuote = QuoteDialogue.Apply(new QuoteDialogueState(), pickupInquiry, new Dictionary<string, object>());
+        check(pickupQuote.Ready && pickupQuote.Calls[0]["delivery_time"].Equals(pickupDay.ToString("yyyy-MM-dd"))
+            && pickupQuote.Calls[0]["origin"].Equals("SZX,CAN")
+            && pickupQuote.Calls[0]["destination"].Equals("SIN"),
+            "提货日期与地点相邻时仍透传货好时间，保持原询价航线解析");
         var incorrectModelDate = QuoteDialogue.ParseModelPatch("{\"fields\":{\"delivery_time\":{\"value\":\"2026-12-06\",\"evidence\":\"货12月5号好\"}}}", "货12月5号好");
         check(!incorrectModelDate.ContainsKey("delivery_time"), "模型给出的货好日期与客户原文不一致时拒绝");
         var readyDraft = new QuoteDialogueState { Fields = new() { ["delivery_time"] = actualReadyDate.ToString("yyyy-MM-dd") } };
@@ -696,6 +812,14 @@ internal static class AutomationTests
         try { await quoteClient.QuoteAsync(chineseOriginArgs.RootElement, default); check(false, "中文起运地不得进入 MCP"); }
         catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["origin"])
             && quoteHandler.Requests == callsBeforeInvalidAirport, "MCP 出口拒绝中文起运地且不发送请求"); }
+        using var airlineQuoteArgs = JsonDocument.Parse("{\"destination\":\"LAX\",\"piece\":10,\"gross_weight\":200,\"volume\":2,\"company_code\":\"CA,CZ\",\"all_content\":\"国航南航到LAX\"}");
+        check(await quoteClient.QuoteAsync(airlineQuoteArgs.RootElement, default) == "测试报价 12 CNY/KG"
+            && quoteHandler.Arguments.GetProperty("company_code").GetString() == "CA,CZ", "MCP 出口透传多个航司二字码");
+        var callsBeforeInvalidAirline = quoteHandler.Requests;
+        using var invalidAirlineArgs = JsonDocument.Parse("{\"destination\":\"LAX\",\"piece\":10,\"gross_weight\":200,\"volume\":2,\"company_code\":\"国航\",\"all_content\":\"国航到LAX\"}");
+        try { await quoteClient.QuoteAsync(invalidAirlineArgs.RootElement, default); check(false, "中文航司不得进入 MCP"); }
+        catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["company_code"])
+            && quoteHandler.Requests == callsBeforeInvalidAirline, "MCP 出口拒绝非二字码航司且不发送请求"); }
         quoteHandler.ToolBody = "{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"status\\\":\\\"invalid_arguments\\\",\\\"missingFields\\\":[\\\"volume\\\"]}\"}]}}";
         try { await quoteClient.QuoteAsync(quoteArgs.RootElement, default); check(false, "MCP 缺项应抛出"); }
         catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["volume"]), "MCP invalid_arguments 缺项安全传递给追问流程"); }

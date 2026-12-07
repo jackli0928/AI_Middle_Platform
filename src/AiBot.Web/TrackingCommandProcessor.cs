@@ -93,7 +93,7 @@ public sealed class TrackingCommandProcessor(
             .Where(x => x.RobotId == command.RobotId && x.SenderUserId == command.SenderUserId && intent.Awbs.Contains(x.Awb))
             .ToListAsync(ct);
         if (intent.Action == "history")
-            return await ReadHistoryAsync(intent, owned, ct);
+            return await ReadHistoryAsync(command.Id, intent, owned, ct);
 
         var cancel = intent.Action == "cancel";
         if (!backend.Configured) return ("failed", "轨迹后台接口尚未配置，请联系管理员。");
@@ -208,13 +208,22 @@ public sealed class TrackingCommandProcessor(
 
         if (reservations.Count == 0) return outcomes;
         var reservedAwbs = reservations.Select(x => x.Awb).ToHashSet(StringComparer.Ordinal);
+        var sentAwbs = awbs.Where(reservedAwbs.Contains).ToArray();
+        var requestLog = new ApiRequestLog(command.Id, "tracking", "subscribeInfos", JsonSerializer.Serialize(new
+        {
+            awb_no = string.Join(',', sentAwbs), @event = cancel ? "取消" : "订阅", subscribe_type = type, recipients = email
+        }));
+        db.ApiRequests.Add(requestLog);
+        await db.SaveChangesAsync(ct);
         TrackingChangeResult result;
         try
         {
-            result = await backend.ChangeAsync(awbs.Where(reservedAwbs.Contains).ToArray(), email, type, cancel, ct);
+            result = await backend.ChangeAsync(sentAwbs, email, type, cancel, ct);
+            requestLog.Complete("succeeded");
         }
         catch (TrackingBackendException ex)
         {
+            requestLog.Complete(ex.OutcomeUnknown ? "unknown" : "failed");
             if (!ex.OutcomeUnknown) await RevertBatchAsync(reservations, uncertain, ct);
             var outcome = ex.OutcomeUnknown ? new ChangeOutcome("unknown", $"后台执行结果待核实。{ex.Message}")
                 : new ChangeOutcome("failed", ex.Message);
@@ -265,12 +274,21 @@ public sealed class TrackingCommandProcessor(
         await transaction.CommitAsync(ct);
     }
 
-    private async Task<(string Status, string Result)> ReadHistoryAsync(TrackingIntent intent, List<TrackingSubscription> owned, CancellationToken ct)
+    private async Task<(string Status, string Result)> ReadHistoryAsync(Guid messageId, TrackingIntent intent, List<TrackingSubscription> owned, CancellationToken ct)
     {
         var awbs = owned.Where(x => x.Status != "subscribe_unknown").Select(x => x.Awb).Distinct().ToArray();
         if (awbs.Length != intent.Awbs.Length)
             return ("failed", "只能查询你通过此机器人登记过的主单推送记录。");
-        var refreshed = backend.Configured && backend.CanQuery && await history.RefreshAsync(awbs, ct);
+        var refreshed = false;
+        if (backend.Configured && backend.CanQuery)
+        {
+            var requestLog = new ApiRequestLog(messageId, "tracking", "trackInfos",
+                JsonSerializer.Serialize(new { awb_no = string.Join(',', awbs) }));
+            db.ApiRequests.Add(requestLog);
+            await db.SaveChangesAsync(ct);
+            refreshed = await history.RefreshAsync(awbs, ct);
+            requestLog.Complete(refreshed ? "succeeded" : "failed");
+        }
         var records = await db.TrackingPushes.AsNoTracking().Where(x => awbs.Contains(x.Awb))
             .OrderByDescending(x => x.PushTime).ThenBy(x => x.Awb).ThenBy(x => x.Node).Take(10).ToListAsync(ct);
         var intro = refreshed ? "最近的主单邮件推送记录" : "当前已保存的主单邮件推送记录（本次未能刷新）";

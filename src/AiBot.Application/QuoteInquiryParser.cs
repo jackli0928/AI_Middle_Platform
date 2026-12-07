@@ -31,7 +31,7 @@ public static partial class QuoteInquiryParser
         if (!fields.ContainsKey("destination") && airportCodes.Length == 1) fields["destination"] = airportCodes[0];
         else if (!fields.ContainsKey("destination") && airportCodes.Length == 0 && normalizedDestinations.Length == 1)
             fields["destination"] = normalizedDestinations[0]!;
-        else if (!fields.ContainsKey("destination") && destination.Count == 0)
+        else if (!fields.ContainsKey("destination") && airportCodes.Length == 0 && normalizedDestinations.Length == 0)
         {
             var englishDestination = EnglishDestinationPattern().Matches(content);
             if (englishDestination.Count == 1)
@@ -56,6 +56,8 @@ public static partial class QuoteInquiryParser
             fields["piece"] = count;
 
         AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content));
+        if (!fields.ContainsKey("gross_weight"))
+            AddPositiveNumber(fields, "gross_weight", TotalWeightWithPerPiecePattern().Matches(content));
         if (HasAmbiguousGrossWeight(content)) fields.Remove("gross_weight");
         AddPositiveNumber(fields, "volume", VolumePattern().Matches(content));
         var compact = PriorReferencePattern().IsMatch(content) && !QuoteIntent.IsExplicitNewInquiry(content)
@@ -77,6 +79,20 @@ public static partial class QuoteInquiryParser
                     .Count(x => !KnownPieceUnitPattern().IsMatch(x.Value)
                         && !QuoteRouteResolver.IsNonAirportToken(x.Value)) == 1)
                 fields["destination"] = code;
+        }
+        var trailingCompact = PriorReferencePattern().IsMatch(content) && !QuoteIntent.IsExplicitNewInquiry(content)
+            ? null : TrailingCompactCargoPattern().Match(content);
+        if (trailingCompact is { Success: true }
+            && int.TryParse(trailingCompact.Groups["pieces"].Value, out var trailingPieces)
+            && double.TryParse(trailingCompact.Groups["weight"].Value, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var trailingWeight)
+            && double.TryParse(trailingCompact.Groups["volume"].Value, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var trailingVolume)
+            && trailingPieces > 0 && trailingWeight > 0 && trailingVolume > 0)
+        {
+            fields.TryAdd("piece", trailingPieces);
+            fields.TryAdd("gross_weight", trailingWeight);
+            fields.TryAdd("volume", trailingVolume);
         }
         if (!fields.ContainsKey("destination") && fields.ContainsKey("piece")
             && fields.ContainsKey("gross_weight") && fields.ContainsKey("volume")
@@ -156,6 +172,9 @@ public static partial class QuoteInquiryParser
     [GeneratedRegex(@"^\s*(?:(?:请|帮我)\s*)?(?:(?:查询|询价|查价|报价)(?:这一票|这票)?\s*)?(?:[A-Z]{3}\s*(?:-|–|—|→|->)\s*)?(?<code>[A-Z]{3})(?![A-Za-z])\s+(?<pieces>\d{1,9})\s*[/／]\s*(?<weight>\d{1,9}(?:\.\d+)?)\s*[/／]\s*(?<volume>\d{1,9}(?:\.\d+)?)(?![\d./／])", RegexOptions.IgnoreCase)]
     private static partial Regex CompactCargoPattern();
 
+    [GeneratedRegex(@"(?<![\d./／])(?<pieces>\d{1,9})\s*[/／]\s*(?<weight>\d{1,9}(?:\.\d+)?)\s*[/／]\s*(?<volume>\d{1,9}(?:\.\d+)?)\s*(?:CBM|M3|M³|方)(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex TrailingCompactCargoPattern();
+
     [GeneratedRegex(@"刚才|之前|上次|那条|上一份|前一份")]
     private static partial Regex PriorReferencePattern();
 
@@ -176,6 +195,9 @@ public static partial class QuoteInquiryParser
 
     [GeneratedRegex(@"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex WeightPattern();
+
+    [GeneratedRegex(@"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:KGS?|公斤|千克)\s*[（(]\s*1\s*[:：]\s*\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)\s*[）)]", RegexOptions.IgnoreCase)]
+    private static partial Regex TotalWeightWithPerPiecePattern();
 
     [GeneratedRegex(@"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:CBM|M3|M³|立方米|立方|方)(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex VolumePattern();

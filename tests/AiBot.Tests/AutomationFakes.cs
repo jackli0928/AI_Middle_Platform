@@ -29,8 +29,9 @@ public sealed class FakeAiClient : IAiCompletionClient
     public ConcurrentQueue<string> Prompts { get; } = new();
     public ConcurrentQueue<IReadOnlyList<ChatTurn>> Conversations { get; } = new();
     public Func<AiModelEndpoint, string> Generate { get; set; } = _ => "这是一条模拟 AI 回复。";
+    public Func<AiModelEndpoint, string, string, string>? GenerateForPrompt { get; set; }
     public Task<string> CompleteAsync(AiModelEndpoint model, string prompt, string message, CancellationToken ct)
-    { Calls.Add(model.Id); Prompts.Enqueue(prompt); return Task.FromResult(Generate(model)); }
+    { Calls.Add(model.Id); Prompts.Enqueue(prompt); return Task.FromResult(GenerateForPrompt?.Invoke(model, prompt, message) ?? Generate(model)); }
     public Task<string> CompleteConversationAsync(AiModelEndpoint model, string prompt, IReadOnlyList<ChatTurn> turns, CancellationToken ct)
     { Conversations.Enqueue(turns.ToArray()); return CompleteAsync(model, prompt, turns[^1].Content, ct); }
     public Task<string> CompleteWebConversationAsync(AiModelEndpoint model, string prompt, string question, CancellationToken ct)

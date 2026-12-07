@@ -7,6 +7,7 @@ using AiBot.Application;
 using AiBot.Domain;
 using AiBot.Infrastructure;
 using AiBot.Web;
+using AiBot.Web.Models;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -59,6 +60,21 @@ internal static class PostgresTests
             check(await repository.InsertIfNewAsync(anotherRobot, default), "相同消息 ID 在不同机器人下独立去重");
             var results = await repository.ListAsync(new InboxFilter { ChatType = "group", Search = "wr-incoming-group", RobotId = id }, default);
             check(results.Total == 1 && results.Items[0].MessageId == "duplicate", "真实 PostgreSQL 支持机器人、群聊和 Chat ID 联合筛选");
+            var firstApi = new ApiRequestLog(message.Id, "quote", "get_air_quote",
+                "{\"origin\":\"SZX,CAN\",\"destination\":\"SIN\",\"delivery_time\":\"2026-12-11\"}");
+            firstApi.Complete("succeeded");
+            db.ApiRequests.Add(firstApi);
+            db.ApiRequests.Add(new ApiRequestLog(message.Id, "quote", "get_air_quote", "{\"origin\":\"PVG\"}"));
+            db.BusinessResults.Add(new BusinessResult(anotherRobot, "quote", "报价", "[{\"request\":{\"destination\":\"MAD\"}}]"));
+            await db.SaveChangesAsync();
+            var requestReader = new ApiRequestDetailsService(db);
+            var recorded = await requestReader.ForMessageAsync(message.Id, default);
+            var historical = await requestReader.ForMessageAsync(anotherRobot.Id, default);
+            check(recorded.Count == 2 && recorded[0].Parameters.Contains("SZX,CAN")
+                && recorded[0].Outcome == "succeeded" && recorded[1].Outcome == "attempted"
+                && historical.Count == 1 && historical[0].Parameters.Contains("MAD")
+                && (await requestReader.ForMessageAsync(Guid.NewGuid(), default)).Count == 0,
+                "请求参数按接收消息隔离持久化，多次调用和旧报价均可查看");
             await using (var lease = await RobotConnectionLease.TryAcquireAsync(connection, "lease-test", default))
             {
                 await using var second = await RobotConnectionLease.TryAcquireAsync(connection, "lease-test", default);
@@ -152,6 +168,10 @@ internal static class PostgresTests
                         && await db.Messages.AsNoTracking().AnyAsync(x => x.Id == groupReply.Id
                             && x.TargetType == "group" && x.ChatId == "wr-quote-group" && x.Operator == "自动回复·报价"),
                         "群聊报价任务经 MCP 后发送到原群 Chat ID，并保存群聊发送审计");
+                    check(await db.ApiRequests.AsNoTracking().AnyAsync(x => x.ReceivedMessageId == groupQuote.Id
+                        && x.Service == "quote" && x.Operation == "findPriceInfors"
+                        && x.ParametersJson.Contains("LAX") && x.Outcome == "succeeded"),
+                        "实际报价任务将后端 API 参数关联到接收消息");
                     var activeSends = socket.Commands.Count(x => x == "aibot_send_msg");
                     socket.Publish(InboxTests.Frame("group-quote-stream", "group", content: "目的地 LAX，10件，200kg，2方"));
                     await UntilAsync(async () => await (from reply in db.AutoReplies.AsNoTracking()
@@ -589,6 +609,66 @@ internal static class PostgresTests
                         && quoteStub.Arguments.Last().GetProperty("all_content").GetString()
                             == "目的地 LHR，4件555KG\n可深圳广州出\n2.5CBM",
                         "分轮补充双起运地后 MCP 保留两地与本票全部客户原文");
+                    const string noOriginInquiry = "25/6375/ 44.5方   1.02*1.02*1.71*25  ORD  8号操作吧  看看价格";
+                    var noOriginQuote = await AmendTurn("quote-without-optional-origin", noOriginInquiry);
+                    var noOriginArgs = quoteStub.Arguments.Last();
+                    check(noOriginQuote.Mode == "quote" && noOriginArgs.GetProperty("destination").GetString() == "ORD"
+                        && noOriginArgs.GetProperty("gross_weight").GetDouble() == 6375
+                        && !noOriginArgs.TryGetProperty("origin", out _)
+                        && !noOriginArgs.TryGetProperty("delivery_time", out _)
+                        && noOriginArgs.GetProperty("all_content").GetString() == noOriginInquiry,
+                        "真实简写询价不要求起运地和货好时间，直接调用报价 MCP");
+                    const string noReadyDateInquiry = "PVG TO JED 3.43CBM/1433KGS(1:418KGS)/3PLT 普货\n146*91*74CM\n181*91*74CM*2看看上海飞的运费";
+                    var noReadyDateQuote = await AmendTurn("quote-without-optional-ready-date", noReadyDateInquiry);
+                    var noReadyDateArgs = quoteStub.Arguments.Last();
+                    check(noReadyDateQuote.Mode == "quote" && noReadyDateArgs.GetProperty("destination").GetString() == "JED"
+                        && noReadyDateArgs.GetProperty("gross_weight").GetDouble() == 1433
+                        && !noReadyDateArgs.TryGetProperty("delivery_time", out _)
+                        && noReadyDateArgs.GetProperty("all_content").GetString() == noReadyDateInquiry,
+                        "真实英文航线询价不要求货好时间，直接调用报价 MCP");
+                    fakeAi.GenerateForPrompt = (_, prompt, message) => prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
+                        ? "{\"route\":\"quote\",\"evidence\":\"报价看下\"}"
+                        : message.Contains("总件数4个木箱", StringComparison.Ordinal)
+                            ? "{\"fields\":{\"origin\":{\"value\":\"URC\",\"evidence\":\"urc 直飞ist\"},\"piece\":{\"value\":4,\"evidence\":\"总件数4个木箱\",\"unit_kind\":\"box\"}}}"
+                            : message.Contains("4个木箱", StringComparison.Ordinal)
+                                ? "{\"fields\":{\"piece\":{\"value\":4,\"evidence\":\"4个木箱\",\"unit_kind\":\"box\"}}}"
+                                : "{\"fields\":{}}";
+                    const string directFlightInquiry = "urc 直飞ist ，总件数4个木箱总毛重2000kg，总体积4cbm ，单件尺寸长宽高各1米。近期什么价格";
+                    var directFlightQuote = await AmendTurn("quote-direct-flight-wooden-crates", directFlightInquiry);
+                    var directFlightArgs = quoteStub.Arguments.Last();
+                    check(directFlightQuote.Mode == "quote"
+                        && directFlightArgs.GetProperty("origin").GetString() == "URC"
+                        && directFlightArgs.GetProperty("destination").GetString() == "IST"
+                        && directFlightArgs.GetProperty("piece").GetInt32() == 4
+                        && directFlightArgs.GetProperty("gross_weight").GetDouble() == 2000
+                        && directFlightArgs.GetProperty("volume").GetDouble() == 4
+                        && !directFlightArgs.TryGetProperty("delivery_time", out _)
+                        && directFlightArgs.GetProperty("all_content").GetString() == directFlightInquiry,
+                        "真实木箱直飞询价绕过自由对话，直接调用报价 MCP");
+                    var callsBeforeIncompleteFlight = quoteStub.Arguments.Count;
+                    var incompleteFlight = await AmendTurn("quote-direct-flight-incomplete",
+                        "目的地 IST，4个木箱总毛重2000kg，报价看下");
+                    var flightReadyDay = QuoteDeliveryDateResolver.Today.AddDays(2);
+                    var flightReadyReply = await AmendTurn("quote-direct-flight-ready-date", $"{flightReadyDay.Day}号货好");
+                    check(incompleteFlight.Mode == "quote" && incompleteFlight.ReplyContent.Contains("总体积")
+                        && flightReadyReply.Mode == "quote" && flightReadyReply.ReplyContent.Contains("总体积")
+                        && !flightReadyReply.ReplyContent.Contains("货好时间")
+                        && quoteStub.Arguments.Count == callsBeforeIncompleteFlight,
+                        "模型识别的待补报价草稿接收货好日期追问，只追问缺少的总体积");
+                    fakeAi.GenerateForPrompt = null;
+                    fakeAi.GenerateForPrompt = (_, prompt, _) => prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
+                        ? "{\"route\":\"quote\",\"evidence\":\"有方案吗\"}"
+                        : "{\"fields\":{\"origin\":{\"value\":\"SZX,CAN\",\"evidence\":\"广州 或者 深圳机场\"},\"destination\":{\"value\":\"GRU\",\"evidence\":\"巴西GRU机场\"}}}";
+                    const string schemeInquiry = "广州 或者 深圳机场，直飞 或者转飞方式，要达到 巴西GRU机场 有方案吗";
+                    var callsBeforeScheme = quoteStub.Arguments.Count;
+                    var schemeTurn = await SingaporeTurn("quote-route-scheme-gru", schemeInquiry, "scheme-user");
+                    check(schemeTurn.Mode == "quote" && schemeTurn.ReplyContent.Contains("总件数")
+                        && schemeTurn.ReplyContent.Contains("总毛重") && schemeTurn.ReplyContent.Contains("总体积")
+                        && quoteStub.Arguments.Count == callsBeforeScheme
+                        && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id
+                            && x.SenderUserId == "scheme-user" && x.Status == "collecting"),
+                        "不含报价关键词的航线方案请求经模型意图进入报价草稿，缺件重体时不调用 API");
+                    fakeAi.GenerateForPrompt = null;
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
                 robot.ConfigureAutoReply(false, "knowledge", true, "", []); await db.SaveChangesAsync();
@@ -672,14 +752,15 @@ internal static class PostgresTests
         {
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var method = json.RootElement.GetProperty("method").GetString();
-            if (method == "tools/call") Arguments.Enqueue(json.RootElement.GetProperty("params").GetProperty("arguments").Clone());
+            var requestArgs = method == "tools/call" ? json.RootElement.GetProperty("params").GetProperty("arguments") : default;
+            if (method == "tools/call") Arguments.Enqueue(requestArgs.Clone());
             if (method == "tools/call" && json.RootElement.GetProperty("params").GetProperty("arguments")
                 .GetProperty("destination").GetString() == PausedDestination)
                 await ResumePausedQuote.Task.WaitAsync(ct);
             var body = method switch
             {
                 "initialize" => "{\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}",
-                "tools/call" => JsonSerializer.Serialize(new { result = new { structuredContent = new { status = "quoted", customerReply = CustomerReply } } }),
+                "tools/call" => JsonSerializer.Serialize(new { result = new { structuredContent = new { status = "quoted", customerReply = CustomerReply, requestParameters = requestArgs } } }),
                 _ => "{}"
             };
             return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

@@ -284,7 +284,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 try
                 {
                     var extraction = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、server_type、packing、customs、delivery_time。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；机场码可能出现在货物数据前后或独立一行，请结合上下文判断角色，不能只凭固定顺序或标点推断。城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。" + ConditionExtractionRule, message.Content, ct);
+                        "只提取当前客户消息中新给出或明确更正的空运询价字段，不能复制历史值或猜测。只输出 JSON：{\"fields\":{\"piece\":{\"value\":2,\"evidence\":\"2托\",\"unit_kind\":\"pallet\"}}}。每个字段都需原文证据，缺失就省略。允许字段 origin、destination、piece、gross_weight、volume、cargo_type、company_code、server_type、packing、customs、delivery_time。company_code 仅取客户明确指定的航司，中文航司名转 IATA 二字码，多个用英文逗号连接；排除、否定、疑问或历史报价中的航司不可填。件数须是货物包装或件数数量，遇到不常见单位时为 piece 字段附 unit_kind：piece、package、carton、box、pallet、bag、crate、drum、roll 或 bundle；KG、CBM、尺寸和航班号不是件数，PSC 等歧义缩写不猜。起运地和目的地优先使用能唯一确认的机场三字码，例如深圳发SVO为 SZX 到 SVO；机场码可能出现在货物数据前后或独立一行，请结合上下文判断角色，不能只凭固定顺序或标点推断。城市有多个机场且客户未指定时不要猜测代码。数字用 kg、m³；客户未明确说总体积时省略 volume，尺寸由系统计算。" + ConditionExtractionRule, message.Content, ct);
                     modelPatch = QuoteDialogue.ParseModelPatch(extraction, message.Content);
                     break;
                 }
@@ -369,12 +369,24 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 foreach (var call in step.Calls)
                 {
                     using var arguments = JsonSerializer.SerializeToDocument(call);
+                    var requestLog = new ApiRequestLog(message.Id, "quote", "get_air_quote", JsonSerializer.Serialize(call));
+                    db.ApiRequests.Add(requestLog);
+                    await db.SaveChangesAsync(ct);
                     try
                     {
                         QuoteMcpDiagnostics? diagnostic = null;
                         results.Add(await mcp.QuoteAsync(arguments.RootElement, ct,
-                            value => diagnostic = value, raw => rawQuoteResults.Add(JsonSerializer.SerializeToElement(
-                                new { request = call, response = JsonSerializer.Deserialize<JsonElement>(raw) }))));
+                            value => diagnostic = value, raw =>
+                            {
+                                using var captured = JsonDocument.Parse(raw);
+                                if (captured.RootElement.TryGetProperty("requestParameters", out var actual))
+                                    requestLog.UseQuoteApiParameters(actual);
+                                var response = captured.RootElement.EnumerateObject()
+                                    .Where(x => x.Name != "requestParameters")
+                                    .ToDictionary(x => x.Name, x => x.Value.Clone());
+                                rawQuoteResults.Add(JsonSerializer.SerializeToElement(new { request = call, response }));
+                            }));
+                        requestLog.Complete("succeeded");
                         completedRoutes++;
                         if (diagnostic is not null)
                         {
@@ -384,16 +396,18 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     }
                     catch (QuoteMcpInputException ex)
                     {
+                        requestLog.Complete("rejected");
                         var labels = ex.MissingFields.Select(x => x switch
                         {
                             "origin" => "起运地", "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
-                            "volume" => "总体积", _ => "本票询价原文"
+                            "volume" => "总体积", "company_code" => "航司二字码", _ => "本票询价原文"
                         }).ToArray();
                         results.Add("请补充或确认询价信息：" + (labels.Length > 0 ? string.Join("、", labels) : "当前报价条件")
                             + "。直接回复需要补充的信息即可。");
                     }
                     catch (Exception) when (step.Calls.Count > 1 && !ct.IsCancellationRequested)
-                    { results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
+                    { requestLog.Complete("failed"); results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
+                    catch { requestLog.Complete("unknown"); throw; }
                 }
                 var limitedConditions = QuoteCargoConditions.Unrepresentable(step.State.CargoConditions);
                 if (completedRoutes > 0 && limitedConditions.Length > 0)
@@ -506,6 +520,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
     {
         var hasOpenQuote = openDraft is not null;
         if (!robot.ChatFallbackEnabled || robot.ChatFallbackModelId is null) return "quote";
+        if (TrackingIntent.IsExecutionRequest(message.Content))
+            return robot.TrackingModelId is null ? "clarify" : "tracking";
         if (QuoteIntent.IsStructuredCargo(message.Content) || QuoteInquiryParser.IsCompleteInquiry(message.Content)) return "quote";
         if (QuoteIntent.IsPublicInformationQuestion(message.Content)) return "chat";
         if (QuoteIntent.IsInformationQuestion(message.Content)) return "chat";
@@ -520,8 +536,6 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 .Any(x => x.Key.StartsWith("other:", StringComparison.Ordinal)
                     && message.Content.Contains(x.Label, StringComparison.OrdinalIgnoreCase)) == true)) return "quote";
         if (!hasOpenQuote && BusinessResultConversation.IsFollowup(message.Content)) return "result";
-        if (!hasOpenQuote && !QuoteIntent.IsInquiry(message.Content)
-            && !TrackingIntent.IsLikelyTracking(message.Content)) return "chat";
         var model = await db.AiModels.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.ChatFallbackModelId
             && x.Enabled && x.ProtectedApiKey != "", ct);
         if (model is null) return FallbackRoute(message.Content, hasOpenQuote);
@@ -530,14 +544,17 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             var answer = await scope.ServiceProvider.GetRequiredService<IAiCompletionClient>().CompleteAsync(model,
-                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|tracking|chat|result|clarify\",\"evidence\":\"当前消息中支持执行动作的原文片段\"}。明确要求查询实际运价或补充当前报价条件选 quote；明确要求订阅、取消订阅、查询轨迹或推送记录选 tracking；询问如何使用这些功能、政策法规、普通交流选 chat；基于已经回复的业务结果要求解释、筛选、比较或改写选 result；业务目的不清楚选 clarify。只提到机场、货物、订阅等词不代表要执行操作。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
+                "只判断当前消息的意图，输出严格 JSON：{\"route\":\"quote|tracking|chat|result|clarify\",\"evidence\":\"当前消息中表达业务请求的原文片段\"}。用户询问某条航线能否安排空运方案、查询实际运价或补充当前报价条件时选 quote；即使询价必填数据暂缺也选 quote，由报价流程追问；起运地和货好时间不是报价必填。明确要求订阅、取消订阅、查询轨迹或推送记录选 tracking；询问如何使用这些功能、政策法规、普通交流选 chat；基于已经回复的业务结果要求解释、筛选、比较或改写选 result；业务目的不清楚选 clarify。只提到机场、货物、订阅等词不代表要执行操作；选择 quote 或 tracking 时，evidence 必须是表达请求的原文片段，不要用单独的业务名词充当证据。不要执行查询、不要回答用户问题。当前有未完成报价草稿："
                     + (hasOpenQuote ? "是" : "否"),
                 message.Content, deadline.Token);
             var route = ConversationRoute.Parse(answer, message.Content);
             if (route == "tracking" && robot.TrackingModelId is null) return "clarify";
             if (route == "tracking" && !TrackingIntent.IsLikelyTracking(message.Content)) return "clarify";
             if (route == "tracking" && !TrackingIntent.IsExecutionRequest(message.Content)) return "chat";
-            if (route == "quote" && !hasOpenQuote && !QuoteIntent.IsExecutionRequest(message.Content)) return "clarify";
+            if (route == "quote" && !hasOpenQuote
+                && (QuoteIntent.IsInformationQuestion(message.Content)
+                    || TrackingIntent.IsExecutionRequest(message.Content)
+                    || BusinessResultConversation.IsFollowup(message.Content))) return "clarify";
             return route;
         }
         catch (Exception ex) when (ex is AiCompletionException or JsonException or OperationCanceledException
@@ -681,7 +698,10 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
             {
                 try
                 {
-                    var notice = "普通对话暂时无法完成，请稍后重试。";
+                    var notice = ex is OperationCanceledException
+                        || ex is AiCompletionException { Message: var failure } && failure.Contains("秒超时", StringComparison.Ordinal)
+                        ? "模型响应超时，请稍后重试。"
+                        : "普通对话暂时无法完成，请稍后重试。";
                     var current = await db.Robots.AsNoTracking().SingleOrDefaultAsync(x => x.Id == robot.Id, ct);
                     if (current is { Enabled: true, AutoReplyEnabled: true, ReplyMode: "quote", ChatFallbackEnabled: true })
                     {

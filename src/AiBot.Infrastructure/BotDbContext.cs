@@ -14,6 +14,7 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
     public DbSet<AutoReplyLog> AutoReplies => Set<AutoReplyLog>();
     public DbSet<QuoteDraft> QuoteDrafts => Set<QuoteDraft>();
     public DbSet<BusinessResult> BusinessResults => Set<BusinessResult>();
+    public DbSet<ApiRequestLog> ApiRequests => Set<ApiRequestLog>();
     public DbSet<TrackingCommand> TrackingCommands => Set<TrackingCommand>();
     public DbSet<TrackingSubscription> TrackingSubscriptions => Set<TrackingSubscription>();
     public DbSet<TrackingPush> TrackingPushes => Set<TrackingPush>();
@@ -21,6 +22,13 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
     protected override void OnModelCreating(ModelBuilder model)
     {
         model.HasDefaultSchema("ai_bot");
+        model.Entity<ApiRequestLog>(b => {
+            b.ToTable("api_request_logs"); b.HasKey(x => x.Id);
+            b.Property(x => x.Service).HasMaxLength(24);
+            b.Property(x => x.Operation).HasMaxLength(80);
+            b.Property(x => x.Outcome).HasMaxLength(20);
+            b.HasIndex(x => new { x.ReceivedMessageId, x.CreatedAt });
+        });
         model.Entity<TrackingCommand>(b =>
         {
             b.ToTable("tracking_commands");

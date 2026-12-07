@@ -69,6 +69,10 @@ internal static class TrackingTests
         var subscribed = await ProcessAsync($"就用 {email}", new("subscribe", [awb], [email], [TrackingIntent.Track]));
         check(subscribed.Status == "succeeded" && handler.Requests.Single() == ("subscribeInfos", awb, "订阅", "轨迹跟踪", email),
             "补充邮箱后使用会话中的主单调用订阅 API");
+        check(await db.ApiRequests.AsNoTracking().AnyAsync(x => x.ReceivedMessageId == subscribed.Id
+            && x.Service == "tracking" && x.Operation == "subscribeInfos"
+            && x.ParametersJson.Contains(email) && x.Outcome == "succeeded"),
+            "订阅 API 实际调用参数关联到触发消息");
         check(await db.BusinessResults.AsNoTracking().AnyAsync(x => x.SourceMessageId == subscribed.Id
             && x.Kind == "tracking" && x.Content.Contains("订阅成功")),
             "轨迹业务结果直接发送后保存到同一会话的结果快照");

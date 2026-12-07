@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using AiBot.Application;
 using AiBot.Infrastructure;
+using AiBot.Web.Models;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AiBot.Tests;
@@ -58,6 +59,27 @@ internal static class InboxTests
         check(html.Contains("机器人连接") && html.Contains("收到的消息"), "接收消息页面展示连接状态和消息列表");
         var details = await client.GetStringAsync("/Inbox/Details/" + single.Id);
         check(!details.Contains("<script>alert") && WebUtility.HtmlDecode(details).Contains("<script>alert"), "消息详情以转义文本显示，避免回调内容注入脚本");
+        check(!details.Contains("业务 API 请求参数"), "未调用业务 API 的消息不显示请求区块");
+        app.ApiRequests.Requests = [new ApiRequestDisplay("quote", "get_air_quote",
+            "{\"destination\":\"MAD\",\"all_content\":\"<script>alert(1)</script>\"}", "succeeded", DateTimeOffset.UtcNow)];
+        var apiDetails = await client.GetStringAsync("/Inbox/Details/" + single.Id);
+        check(apiDetails.Contains("业务 API 请求参数") && apiDetails.Contains("get_air_quote")
+            && WebUtility.HtmlDecode(apiDetails).Contains("<script>alert(1)</script>")
+            && !apiDetails.Contains("<script>alert(1)</script>"), "消息详情显示 API 参数且安全转义客户原文");
+        app.ApiRequests.Requests = [];
+        var legacy = ApiRequestDisplay.FromLegacyQuote("[{\"request\":{\"destination\":\"MAD\",\"piece\":5},\"response\":{\"status\":\"quoted\"}}]");
+        check(legacy.Count == 1 && legacy[0].Parameters.Contains("\"destination\": \"MAD\"")
+            && ApiRequestDisplay.FromLegacyQuote("invalid").Count == 0,
+            "旧报价结果回显原请求参数且容忍旧记录损坏");
+        var audit = new AiBot.Domain.ApiRequestLog(single.Id, "quote", "get_air_quote", "{\"destination\":\"MAD\"}");
+        using (var actual = JsonDocument.Parse("{\"destination\":\"MAD\",\"company_code\":\"CA,O3\",\"cargo_type\":null}"))
+            audit.UseQuoteApiParameters(actual.RootElement);
+        check(audit.Operation == "findPriceInfors" && audit.ParametersJson.Contains("CA,O3"),
+            "MCP 返回最终请求体时记录实际报价 API 参数");
+        using (var unsafeData = JsonDocument.Parse("{\"destination\":\"MAD\",\"plKey\":\"secret\"}"))
+            audit.UseQuoteApiParameters(unsafeData.RootElement);
+        check(!audit.ParametersJson.Contains("secret") && !audit.ParametersJson.Contains("plKey"),
+            "报价 API 参数记录只接受白名单字段，不记录鉴权密钥");
         var filtered = WebUtility.HtmlDecode(await client.GetStringAsync("/Inbox/Rows?ChatType=group&Search=wr-incoming-group"));
         check(filtered.Contains("图文文字") && !filtered.Contains("alert('xss')"), "自动刷新接口保留会话与 Chat ID 筛选条件");
         var composer = await client.GetStringAsync($"/Robots/Send/{robot.Id}?targetType=group&targetId=wr-incoming-group");

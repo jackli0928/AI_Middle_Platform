@@ -4,6 +4,7 @@ using AiBot.Application;
 using AiBot.Domain;
 using AiBot.Infrastructure;
 using AiBot.Web;
+using AiBot.Web.Models;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -24,6 +25,7 @@ builder.Services.AddScoped<IPasswordHasher<AdminUser>, PasswordHasher<AdminUser>
 builder.Services.AddSingleton<ISecretProtector, SecretProtector>();
 builder.Services.AddScoped<IInboxRepository, InboxRepository>();
 builder.Services.AddScoped<IInboxService, InboxService>();
+builder.Services.AddScoped<IApiRequestDetailsService, ApiRequestDetailsService>();
 builder.Services.AddScoped<IAutomationRepository, AutomationRepository>();
 builder.Services.AddScoped<IAutomationSettingsService, AutomationSettingsService>();
 builder.Services.AddScoped<IAutoReplyService, AutoReplyService>();

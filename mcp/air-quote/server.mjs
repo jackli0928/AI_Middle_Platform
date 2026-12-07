@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+
+const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
+const noQuotes = { status: 'no_quotes', customerReply: '当前条件下暂无运价', quotes: [] };
+const packingAliases = new Map([
+  ['托盘', ['PLT', 'PLTS', 'pallet', 'pallets', '托', '托盘', '木托盘', '塑料托盘']],
+  ['卡板', ['卡板']],
+  ['超高托盘', ['超高托盘']],
+  ['桶', ['drum', 'drums', 'barrel', 'barrels', '桶', '桶装']],
+  ['卷', ['roll', 'rolls', '卷', '卷装']],
+  ['袋', ['bag', 'bags', 'sack', 'sacks', '袋', '袋装']],
+  ['纸箱', ['carton', 'cartons', 'CTN', 'CTNS', '纸箱']],
+  ['木箱', ['wooden case', 'wooden cases', 'wooden crate', 'wooden crates', '木箱']],
+  ['框箱', ['crate', 'crates', '框箱']],
+  ['捆包', ['bale', 'bales', '捆', '捆包']],
+  ['散货', ['散货']],
+]);
+const packingByAlias = new Map(Array.from(packingAliases, ([packing, aliases]) =>
+  aliases.map(alias => [alias.toLowerCase(), packing])).flat());
+const packingPattern = Array.from(packingByAlias.keys()).sort((a, b) => b.length - a.length)
+  .join('|');
+const properties = {
+  origin: { type: 'string', description: '起运地，机场代码优先' },
+  destination: { type: 'string', description: '目的地，机场代码优先' },
+  piece: { type: 'integer', minimum: 1, maximum: 2147483647 },
+  gross_weight: { type: 'number', exclusiveMinimum: 0, description: '总毛重 kg' },
+  volume: { type: 'number', exclusiveMinimum: 0, description: '总体积 m³。可使用客户明确提供的总量，或按尺寸和各组件数计算。尺寸未注明单位时按厘米换算；尺寸或件数不足时先补齐。' },
+  cargo_type: { enum: ['普货', '带电', '温控', '电商', '冷藏', '危险品'], description: '已确认的货物类别，包装或品名不能单独确定货型' },
+  company_code: { type: 'string', description: '可选。客户明确指定的航司 IATA 二字码，多个用英文逗号连接，如 QR,TK；中文航司名先转换为确认的代码。不得从报价返回或上一票推断。' },
+  server_type: { enum: ['转飞', '直飞'], description: '客户明确要求的转飞或直飞' },
+  packing: { enum: Array.from(packingAliases.keys()), description: '可选。明确交货包装优先，其次由件数单位补全，如 PLT→托盘、cartons→纸箱；PCS、件、箱、PKG 或混装无法唯一映射时省略。' },
+  customs: { enum: ['快件', '9610'], description: '客户明确指定的报关方式' },
+  delivery_time: { type: 'string', format: 'date', description: '货好日期 yyyy-MM-dd' },
+  all_content: { type: 'string', description: '仅传本次询价的客户原文。客户给出完整新询价时只传该条消息，同一票未完成的补充按时间顺序用换行连接。排除助理回复和之前的询价。' },
+};
+const required = ['destination', 'piece', 'gross_weight', 'volume', 'all_content'];
+const requiredLabels = {
+  destination: '目的地',
+  piece: '件数',
+  gross_weight: '总毛重',
+  volume: '总体积（或完整尺寸明细）',
+  all_content: '本票客户询价原文',
+};
+const apiRequestFields = [
+  'origin', 'destination', 'piece', 'gross_weight', 'volume', 'cargo_type', 'company_code',
+  'server_type', 'packing', 'customs', 'delivery_time', 'all_content',
+];
+const tool = {
+  name: 'get_air_quote',
+  description: '按本次客户确认的条件查询单一线路，all_content 只收本次客户询价及补充原文。quoted 和 no_quotes 均已完成查询，直接原样回复 customerReply；用户没有明确要求改查时结束本线路查询。只有 invalid_arguments 且能从本票原文修正参数时，才可按原条件修正后重试一次。quotes 为原始数据。',
+  annotations: { readOnlyHint: true, openWorldHint: true },
+  inputSchema: { type: 'object', properties, required, additionalProperties: false },
+};
+
+function customerMessages(inquiry) {
+  const blocks = inquiry.split(/^(客户|用户|助理|助手|机器人|AI助手)[：:]/m);
+  if (blocks.length === 1) return [inquiry];
+
+  const messages = [];
+  for (let index = 1; index < blocks.length; index += 2) {
+    const role = blocks[index];
+    if (role !== '客户' && role !== '用户') continue;
+    const message = blocks[index + 1].trim();
+    if (message) messages.push(message);
+  }
+  return messages;
+}
+
+function resolvePacking(messages, pieces, suppliedPacking) {
+  const explicitPattern = new RegExp(
+    `(?:^|[\\s：:])(?:按|使用|采用|改为|改成|拆托后)?[ \\t]*(${packingPattern})(?![a-z])[ \\t]*(?:交货|出货|包装)|(?:包装|交货方式)[：:为是 \\t]*(${packingPattern})(?![a-z])`, 'gi');
+  for (const message of messages.slice().reverse()) {
+    const clauses = message.split(/[，,；;。\n]/);
+    const labels = new Set();
+    for (const clause of clauses) {
+      if (/不|无|或|若|如果|如需|能否|是否|均可|都可|[?？]/.test(clause)) continue;
+      for (const match of clause.matchAll(explicitPattern)) {
+        labels.add(packingByAlias.get((match[1] || match[2]).toLowerCase()));
+      }
+    }
+    if (labels.size) return labels.size === 1 ? labels.values().next().value : null;
+  }
+
+  const unitPattern = new RegExp(`(?:^|[^\\d.])([1-9]\\d*)[ \\t]*(${packingPattern})(?![a-z\\u4e00-\\u9fff])`, 'gi');
+  for (const message of messages.slice().reverse()) {
+    // Multiple packaging quantities can describe mixed cargo or inner/outer packaging.
+    const matches = Array.from(message.matchAll(unitPattern));
+    if (!matches.length) continue;
+    if (/不|取消|或|若|如果|如需|能否|是否|均可|都可|[?？]/.test(message)) return null;
+    if (matches.length !== 1 || Number(matches[0][1]) !== pieces) return null;
+    return packingByAlias.get(matches[0][2].toLowerCase());
+  }
+  return suppliedPacking;
+}
+
+function validate(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('需要对象形式的询价参数。');
+  const missingFields = required.filter(field => {
+    const value = args[field];
+    return !Object.hasOwn(args, field) || value == null || (typeof value === 'string' && !value.trim());
+  });
+  if (missingFields.length) {
+    const message = `请补充${missingFields.map(field => requiredLabels[field]).join('、')}。`;
+    throw Object.assign(new Error(message), { missingFields });
+  }
+  const body = Object.fromEntries(Object.entries(properties).map(([field]) => [field, null]));
+  for (const [field, value] of Object.entries(args)) {
+    if (!Object.hasOwn(properties, field)) {
+      throw new Error('存在未定义的询价字段。');
+    }
+    const schema = properties[field];
+    if (schema.enum && !schema.enum.includes(value)) throw new Error(`${field} 不在允许范围内。`);
+    if (schema.type === 'string' && (typeof value !== 'string' || !value.trim())) {
+      throw new Error(`${field} 需要非空文本。`);
+    }
+    if (schema.type === 'integer' && (!Number.isInteger(value) || value < 1 || value > schema.maximum)) {
+      throw new Error('件数需要为有效正整数。');
+    }
+    if (schema.type === 'number' && (!Number.isFinite(value) || value <= 0)) {
+      throw new Error(`${field} 需要为有效正数。`);
+    }
+    body[field] = typeof value === 'string' && field !== 'all_content' ? value.trim() : value;
+  }
+  if (body.company_code !== null) {
+    const codes = body.company_code.split(',').map(code => code.trim().toUpperCase());
+    if (codes.length > 20 || codes.some(code => !/^[A-Z0-9]{2}$/.test(code))) {
+      throw new Error('company_code 需要航司二字码，多个代码用英文逗号分隔。');
+    }
+    body.company_code = [...new Set(codes)].join(',');
+  }
+  const messages = customerMessages(body.all_content);
+  if (!messages.length) {
+    throw Object.assign(new Error('请补充本票客户询价原文。'), { missingFields: ['all_content'] });
+  }
+  body.all_content = messages.join('\n');
+  if (body.cargo_type === '普货') {
+    const confirmed = messages.some(message => message.split(/[，,；;。\n]/).some(clause =>
+      /普货|普通货物|general cargo/i.test(clause)
+      && !/不|非|无|是否|能否|[?？]/.test(clause)));
+    if (!confirmed) body.cargo_type = null;
+  }
+  body.packing = resolvePacking(messages, body.piece, body.packing);
+  const date = body.delivery_time;
+  if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))
+    || new Date(date).toISOString().slice(0, 10) !== date)) {
+    throw new Error('货好日期需要是有效的 yyyy-MM-dd 日期。');
+  }
+  return body;
+}
+
+function result(data, isError = false) {
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], isError };
+}
+
+const requestDateFormat = new Intl.DateTimeFormat('en', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function defaultExpiryDate(requestedAt) {
+  const parts = Object.fromEntries(requestDateFormat.formatToParts(requestedAt)
+    .map(({ type, value }) => [type, value]));
+  const expiry = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 3));
+  return expiry.toISOString().slice(0, 10);
+}
+
+function displayText(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  return String(value).replace(/\s+/g, ' ').trim()
+    .replace(/[\\`*_\[\]]|<(?=[a-z!/?])/gi, '\\$&');
+}
+
+function quotePriceUnit(quote) {
+  const currency = displayText(quote.currency) || 'CNY';
+  const legacyUnit = displayText(quote.unit).replace(/^\/+/, '') || 'KG';
+  return displayText(quote.price_unit) || `${currency}/${legacyUnit}`;
+}
+
+function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
+  let priceText = `${price}${priceUnit}`;
+  const transferFee = displayText(quote.transfer_fee);
+  const minimumFee = displayText(quote.min_fee);
+  const transferRate = Number(transferFee);
+  const minimum = Number(minimumFee);
+  if (transferRate > 0) {
+    // Normalize binary floating-point noise before testing the minimum boundary.
+    const transferTotal = Number((chargeableWeight * transferRate).toPrecision(15));
+    if (minimum > 0 && Number.isFinite(transferRate) && transferTotal > minimum) {
+      const decimals = Math.max(price.match(/\.(\d+)$/)?.[1].length ?? 0,
+        transferFee.match(/\.(\d+)$/)?.[1].length ?? 0);
+      const combined = (Number(price) + transferRate).toFixed(Math.min(decimals, 100));
+      priceText = `${combined}${priceUnit}`;
+    } else {
+      priceText += `+${transferFee}`;
+      if (minimum > 0) priceText += `(MIN ${minimumFee})`;
+    }
+  }
+
+  const cabin = displayText(quote.cw_type);
+  const aircraft = displayText(quote.jx_type);
+  const qualifiers = [cabin, aircraft].filter(Boolean).join(' ');
+  if (qualifiers) priceText += `   ${qualifiers}`;
+
+  return [displayText(quote.company_code), displayText(quote.weight_grade),
+    displayText(quote.density), `**${priceText}**`].join('，');
+}
+
+function quoteExpiryDate(quote, fallbackExpiryDate) {
+  return [quote.expiry_date, quote.expire_time, quote.expiry_time]
+    .map(value => typeof value === 'string' ? value.match(/^(?:\d{4}-)?(\d{2}-\d{2})(?:$|[T ])/u)?.[1] : undefined)
+    .find(Boolean) ?? fallbackExpiryDate.slice(5);
+}
+
+function formatPlanField(label, values) {
+  const rowsByValue = new Map();
+  for (const [index, value] of values.entries()) {
+    const rows = rowsByValue.get(value) ?? [];
+    rows.push(index + 1);
+    rowsByValue.set(value, rows);
+  }
+  const valuesWithRows = [];
+  for (const [value, rows] of rowsByValue) {
+    if (!value) continue;
+    valuesWithRows.push(rowsByValue.size === 1 ? value : `${value}（第 ${rows.join('、')} 行）`);
+  }
+  return valuesWithRows.length ? label + valuesWithRows.join(' / ') : '';
+}
+
+function airportCode(value) {
+  return typeof value === 'string' && /^[a-z]{3}$/i.test(value.trim())
+    ? value.trim().toUpperCase()
+    : '';
+}
+
+function flightType(quote, stops) {
+  for (const value of [quote.server_type, quote.service_type]) {
+    if (value === '直飞') return '直飞';
+    if (value === '转飞' || value === '中转') return '转飞';
+  }
+  return stops.length > 1 && stops.every(airportCode) ? (stops.length === 2 ? '直飞' : '转飞') : '';
+}
+
+function selectPlans(plans, requestedFlightType) {
+  const unitOrder = new Map();
+  for (const { unit } of plans) {
+    if (!unitOrder.has(unit)) unitOrder.set(unit, unitOrder.size);
+  }
+  const comparePrice = (a, b) => unitOrder.get(a.unit) - unitOrder.get(b.unit) || a.sortPrice - b.sortPrice;
+  const ranked = plans.slice().sort((a, b) =>
+    Number(b.availability) - Number(a.availability) || comparePrice(a, b));
+
+  const selected = new Set();
+  if (!requestedFlightType && !ranked[0].availability) {
+    const direct = ranked.find(plan => plan.type === '直飞');
+    const connecting = ranked.find(plan => plan.type === '转飞');
+    if (direct && connecting) {
+      selected.add(direct);
+      selected.add(connecting);
+    }
+  }
+  for (const plan of ranked) {
+    if (selected.size === 3) break;
+    selected.add(plan);
+  }
+  return ranked.filter(plan => selected.has(plan)).sort(comparePrice);
+}
+
+function formatPlan({ label, rows }, index) {
+  const schedule = formatPlanField('', rows.map(row => row.schedule));
+  const expiry = formatPlanField('失效日期 ', rows.map(row => row.expiry));
+  const heading = [label, schedule, expiry].filter(Boolean).join('　');
+  const title = `**方案 ${index + 1}｜${heading}**`;
+  const showEffectiveTimes = new Set(rows.map(row => row.effectiveAt)).size > 1;
+  const details = rows.map(({ text, effectiveAt }) =>
+    showEffectiveTimes && effectiveAt ? `${text}　生效时间 ${effectiveAt}` : text);
+  return [title, ...details].join('  \n');
+}
+
+function formatQuoteReply(body, quotes, fallbackExpiryDate) {
+  const plans = new Map();
+  const ratio = body.gross_weight / body.volume;
+  const chargeableWeight = Math.max(body.gross_weight, Number((body.volume * 167).toPrecision(15)));
+  let hasNumericPrice = false;
+  for (const quote of quotes) {
+    const price = displayText(quote?.price);
+    if (!price || !Number.isFinite(Number(price))) continue;
+    hasNumericPrice = true;
+
+    const carrier = displayText(quote.company_code);
+    const route = displayText(quote.line);
+    const stops = route.split(/->|[\-–—→]/u);
+    const type = flightType(quote, stops);
+    if (body.server_type && type && type !== body.server_type) continue;
+    const availability = displayText(quote.bw_infos);
+    const priceUnit = quotePriceUnit(quote);
+
+    // Without both identifying fields, keep the row separate.
+    const key = carrier && route
+      ? JSON.stringify([carrier.toUpperCase(), route.toUpperCase().replace(/\s*-\s*/g, '-')])
+      : Symbol();
+    let plan = plans.get(key);
+    if (!plan) {
+      const label = [carrier || displayText(quote.service_type), route].filter(Boolean).join('　');
+      // The API puts the most suitable rate first within each carrier and route.
+      const unit = priceUnit.replace(/\s+/g, '').toUpperCase();
+      plan = { label, stops, type, rows: [], availability: Boolean(availability),
+        sortPrice: Number(price), unit };
+      plans.set(key, plan);
+    }
+    const frequency = displayText(quote.frequency);
+    plan.rows.push({
+      text: formatQuoteLine(quote, price, priceUnit, chargeableWeight),
+      schedule: availability || (frequency && `频率 ${frequency}`),
+      effectiveAt: displayText(quote.effect_time),
+      expiry: quoteExpiryDate(quote, fallbackExpiryDate),
+    });
+  }
+  if (!plans.size) return hasNumericPrice ? null : '';
+
+  const plansByOrigin = new Map();
+  for (const plan of plans.values()) {
+    const origin = plan.stops.length > 1 ? airportCode(plan.stops[0]) : '';
+    const group = plansByOrigin.get(origin) ?? [];
+    group.push(plan);
+    plansByOrigin.set(origin, group);
+  }
+  const density = Math.ceil(ratio);
+  const cargo = `货物：${body.piece} 件 · ${body.gross_weight} kg · ${body.volume} m³ · 计费重 ${chargeableWeight} kg  比重 1:${density}`;
+  const blocks = Array.from(plansByOrigin, ([originCode, group]) => {
+    const displayedPlans = selectPlans(group, body.server_type);
+    const destinationCodes = new Set(displayedPlans
+      .filter(plan => plan.stops.length > 1)
+      .map(plan => airportCode(plan.stops.at(-1))).filter(Boolean));
+    const origin = originCode || (plansByOrigin.size === 1 && airportCode(body.origin)) || '—';
+    const destination = airportCode(body.destination) || [...destinationCodes].join(' / ') || '—';
+    const heading = `**空运报价｜${origin} → ${destination}**`;
+    return [`${heading}  \n${cargo}`, ...displayedPlans.map(formatPlan)].join('\n\n');
+  });
+  return [...blocks, '以上为参考报价，实际舱位情况请与航线确认·'].join('\n\n');
+}
+
+async function quote(args) {
+  const requestedAt = new Date();
+  let body;
+  try {
+    body = validate(args);
+  } catch (error) {
+    return result({ status: 'invalid_arguments', message: error.message, missingFields: error.missingFields }, true);
+  }
+  let key = process.env.AIR_QUOTE_PL_KEY?.trim();
+  if (!key) {
+    try {
+      key = readFileSync(new URL('./.air-quote-key', import.meta.url), 'utf8').trim();
+    } catch {
+      return result({ status: 'missing_credentials', message: '报价接口凭证未配置。' }, true);
+    }
+  }
+  if (!key || key === '${AIR_QUOTE_PL_KEY}') {
+    return result({ status: 'missing_credentials', message: '报价接口凭证未配置。' }, true);
+  }
+  const requestParameters = Object.fromEntries(apiRequestFields.map(field => [field, body[field]]));
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', plKey: key },
+      body: JSON.stringify(requestParameters),
+      signal: AbortSignal.timeout(20000),
+      redirect: 'error',
+    });
+    if (!response.ok) return result({ status: 'http_error', httpStatus: response.status, requestParameters }, true);
+    const payload = await response.json();
+    if (payload?.code === 0 && payload.msg?.trim?.() === '暂无相关运价') {
+      return result({ ...noQuotes, requestParameters });
+    }
+    if (payload?.code !== 1) return result({ status: 'api_error', message: payload?.msg, requestParameters }, true);
+    if (!Array.isArray(payload.data)) return result({ status: 'unexpected_response', requestParameters }, true);
+    if (!payload.data.length) return result({ ...noQuotes, requestParameters });
+    const expiry = defaultExpiryDate(requestedAt);
+    const customerReply = formatQuoteReply(body, payload.data, expiry);
+    if (customerReply === null) return result({ ...noQuotes, quotes: payload.data, requestParameters });
+    if (!customerReply) return result({ status: 'unexpected_response', requestParameters }, true);
+    return result({
+      status: 'quoted',
+      customerReply,
+      quotes: payload.data,
+      defaultExpiryDate: expiry,
+      requestParameters,
+    });
+  } catch (error) {
+    if (error instanceof SyntaxError) return result({ status: 'unexpected_response', requestParameters }, true);
+    return result({
+      status: error.name === 'TimeoutError' ? 'timeout' : 'connection_error',
+      reason: error.cause?.code,
+      requestParameters,
+    }, true);
+  }
+}
+
+const versions = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
+function send(id, response) {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...response }) + '\n');
+}
+
+async function handle(line) {
+  let request;
+  try {
+    request = JSON.parse(line.trim());
+  } catch {
+    send(null, { error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  if (request?.jsonrpc !== '2.0' || typeof request.method !== 'string') {
+    send(request?.id ?? null, { error: { code: -32600, message: 'Invalid request' } });
+    return;
+  }
+  if (!Object.hasOwn(request, 'id')) return;
+  const { id, method, params } = request;
+  switch (method) {
+    case 'initialize':
+      send(id, { result: {
+        protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions.at(-1),
+        capabilities: { tools: {} },
+        serverInfo: { name: 'air-quote', version: '1.0.16' },
+      } });
+      break;
+    case 'ping':
+      send(id, { result: {} });
+      break;
+    case 'tools/list':
+      send(id, { result: { tools: [tool] } });
+      break;
+    case 'tools/call':
+      if (params?.name !== tool.name) {
+        send(id, { error: { code: -32602, message: 'Unknown tool' } });
+        break;
+      }
+      send(id, { result: await quote(params.arguments) });
+      break;
+    default:
+      send(id, { error: { code: -32601, message: 'Method not found' } });
+  }
+}
+
+createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
+  if (line.trim()) void handle(line);
+});

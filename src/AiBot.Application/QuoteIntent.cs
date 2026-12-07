@@ -29,9 +29,10 @@ public static class QuoteIntent
         && !QuoteInquiryParser.IsCompleteInquiry(content);
 
     public static bool IsExecutionRequest(string content) => IsInquiry(content) && !IsInformationQuestion(content)
+        && !TrackingIntent.IsExecutionRequest(content)
         && (!BusinessResultConversation.IsFollowup(content) || IsExplicitNewInquiry(content))
         && (IsStructuredCargo(content) || QuoteInquiryParser.IsCompleteInquiry(content)
-            || IsExplicitNewInquiry(content) || HasCargoProfile(content)
+            || IsExplicitNewInquiry(content) || HasCargoProfile(content) || HasPartialCargoProfile(content)
             || Regex.IsMatch(content,
                 @"(?:只需要|直接|麻烦|请|帮我|我要|给我).{0,40}(?:报|查询|查).{0,24}(?:价|运费)|(?:价|运费).{0,16}(?:查询|查)",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
@@ -41,6 +42,7 @@ public static class QuoteIntent
 
     public static bool IsStructuredCargo(string content)
     {
+        if (TrackingIntent.IsExecutionRequest(content)) return false;
         if (BusinessResultConversation.IsFollowup(content) && !IsExplicitNewInquiry(content)) return false;
         var fields = QuoteInquiryParser.Parse(content);
         return fields.ContainsKey("piece") && fields.ContainsKey("gross_weight")
@@ -56,5 +58,12 @@ public static class QuoteIntent
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) && fields.ContainsKey("piece")
             && (fields.ContainsKey("gross_weight") || QuoteInquiryParser.HasAmbiguousGrossWeight(content))
             && Regex.IsMatch(content, @"\d\s*[x×*]\s*\d", RegexOptions.CultureInvariant);
+    }
+
+    private static bool HasPartialCargoProfile(string content)
+    {
+        var fields = QuoteInquiryParser.Parse(content);
+        return fields.ContainsKey("destination")
+            && new[] { "piece", "gross_weight", "volume" }.Count(fields.ContainsKey) >= 2;
     }
 }

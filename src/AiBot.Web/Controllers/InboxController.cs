@@ -6,7 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace AiBot.Web.Controllers;
 
 [Authorize]
-public sealed class InboxController(IInboxService inbox, IRobotService robots, IConnectionMonitor connections, IAutomationSettingsService settings) : Controller
+public sealed class InboxController(IInboxService inbox, IRobotService robots, IConnectionMonitor connections,
+    IAutomationSettingsService settings, IApiRequestDetailsService apiRequests) : Controller
 {
     [HttpGet]
     public async Task<IActionResult> Index([FromQuery] InboxFilter filter, CancellationToken ct)
@@ -22,7 +23,13 @@ public sealed class InboxController(IInboxService inbox, IRobotService robots, I
     }
     [HttpGet]
     public async Task<IActionResult> Details(Guid id, CancellationToken ct)
-    { var message = await inbox.FindAsync(id, ct); if (message is null) return NotFound(); ViewBag.AutoReply = await settings.ReplyForMessageAsync(id, ct); return View(message); }
+    {
+        var message = await inbox.FindAsync(id, ct);
+        if (message is null) return NotFound();
+        ViewBag.AutoReply = await settings.ReplyForMessageAsync(id, ct);
+        ViewBag.ApiRequests = await apiRequests.ForMessageAsync(id, ct);
+        return View(message);
+    }
     [HttpGet] public IActionResult Connections() => Json(connections.GetStates());
     [HttpPost]
     public async Task<IActionResult> Reconnect(Guid id, CancellationToken ct)

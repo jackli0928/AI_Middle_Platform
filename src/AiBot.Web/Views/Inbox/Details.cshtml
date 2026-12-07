@@ -6,3 +6,10 @@
 <div class="form-body"><dl class="message-metadata"><div><dt>发送人 User ID</dt><dd class="mono">@Model.SenderUserId</dd></div><div><dt>群聊 Chat ID</dt><dd class="mono">@(string.IsNullOrEmpty(Model.ChatId) ? "—" : Model.ChatId)</dd></div><div><dt>消息 ID</dt><dd class="mono">@Model.MessageId</dd></div><div><dt>请求 ID</dt><dd class="mono">@Model.RequestId</dd></div><div><dt>企微消息时间</dt><dd>@(Model.SentAt is { } sent ? Display.Time(sent) : "回调未提供")</dd></div><div><dt>系统接收时间</dt><dd>@Display.Time(Model.ReceivedAt)</dd></div></dl><pre class="received-content">@Model.Content</pre><details class="payload-details"><summary>查看脱敏回调数据</summary><p class="field-help">媒体下载地址、附件解密密钥和临时回复地址已隐藏。</p><pre>@Model.PayloadJson</pre></details></div></section>
 
 <partial name="_AutoReplyDetails"/>
+@{ var apiRequests = ViewBag.ApiRequests as IReadOnlyList<AiBot.Web.Models.ApiRequestDisplay>; }
+@if (apiRequests is { Count: > 0 }) {
+<section class="panel inbox-detail"><div class="panel-heading"><div><h2>业务 API 请求参数</h2><p>按本条消息关联；不显示鉴权密钥。历史报价记录仅保留成功回复时保存的参数。</p></div></div>
+<div class="form-body">@foreach (var request in apiRequests) {
+<div class="api-request-entry"><div class="auto-reply-mode">@(request.Service == "quote" ? request.Operation == "findPriceInfors" ? "报价后端 API" : "报价 MCP" : "轨迹后台 API") · @request.Operation · @(request.Outcome switch { "succeeded" => "调用完成", "failed" => "调用失败", "rejected" => "参数未通过校验", "unknown" => "结果待核实", "historical" => "历史记录", _ => "已准备调用" }) @if (request.Time is { } time) { <span>· @Display.FullTime(time)</span> }</div><pre class="received-content">@request.Parameters</pre></div>
+}</div></section>
+}

@@ -1,5 +1,6 @@
 using AiBot.Application;
 using AiBot.Domain;
+using AiBot.Web.Models;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -19,6 +20,7 @@ public sealed class TestApp : WebApplicationFactory<global::Program>
     public FakeConnections Connections { get; } = new();
     public MemoryAutomationRepository Automation { get; }
     public FakeAiClient Ai { get; } = new();
+    public FakeApiRequestDetails ApiRequests { get; } = new();
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseContentRoot(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/AiBot.Web")));
@@ -37,6 +39,7 @@ public sealed class TestApp : WebApplicationFactory<global::Program>
             services.RemoveAll<IWeComGateway>(); services.AddSingleton<IWeComGateway>(Gateway);
             services.RemoveAll<IConnectionMonitor>(); services.AddSingleton<IConnectionMonitor>(Connections);
             services.RemoveAll<IInboxRepository>(); services.AddSingleton<IInboxRepository>(Inbox);
+            services.RemoveAll<IApiRequestDetailsService>(); services.AddSingleton<IApiRequestDetailsService>(ApiRequests);
             services.RemoveAll<IAutomationRepository>(); services.AddSingleton<IAutomationRepository>(Automation);
             services.RemoveAll<IAiCompletionClient>(); services.AddSingleton<IAiCompletionClient>(Ai);
             services.RemoveAll<IAccountService>(); services.AddSingleton<IAccountService, FakeAccount>();
@@ -51,6 +54,12 @@ public sealed class FakeAccount : IAccountService
     public Task<AdminUser?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
         Task.FromResult(username == "reviewer" && password == "PreviewOnly!2026" ? new AdminUser { Username = "reviewer" } : null);
     public Task<bool> ChangePasswordAsync(Guid id, string current, string next, CancellationToken ct) => Task.FromResult(current == "PreviewOnly!2026");
+}
+public sealed class FakeApiRequestDetails : IApiRequestDetailsService
+{
+    public IReadOnlyList<ApiRequestDisplay> Requests { get; set; } = [];
+    public Task<IReadOnlyList<ApiRequestDisplay>> ForMessageAsync(Guid messageId, CancellationToken ct) =>
+        Task.FromResult(Requests);
 }
 public sealed class FakeGateway : IWeComGateway
 {

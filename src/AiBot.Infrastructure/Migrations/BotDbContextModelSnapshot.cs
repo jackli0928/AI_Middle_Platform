@@ -78,6 +78,16 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
             b.Property<bool>("Enabled").HasColumnType("boolean"); b.Property<int>("TimeoutSeconds").HasColumnType("integer"); b.Property<int>("MaxOutputTokens").HasColumnType("integer");
             b.Property<DateTimeOffset>("UpdatedAt").HasColumnType("timestamp with time zone"); b.HasKey("Id"); b.ToTable("ai_models", "ai_bot");
         });
+        modelBuilder.Entity("AiBot.Domain.ApiRequestLog", b => {
+            b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+            b.Property<Guid>("ReceivedMessageId").HasColumnType("uuid");
+            b.Property<string>("Service").IsRequired().HasMaxLength(24).HasColumnType("character varying(24)");
+            b.Property<string>("Operation").IsRequired().HasMaxLength(80).HasColumnType("character varying(80)");
+            b.Property<string>("ParametersJson").IsRequired().HasColumnType("text");
+            b.Property<string>("Outcome").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+            b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone");
+            b.HasKey("Id"); b.HasIndex("ReceivedMessageId", "CreatedAt"); b.ToTable("api_request_logs", "ai_bot");
+        });
         modelBuilder.Entity("AiBot.Domain.AutoReplyLog", b => {
             b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid"); b.Property<Guid>("ReceivedMessageId").HasColumnType("uuid"); b.Property<Guid>("RobotId").HasColumnType("uuid");
             b.Property<string>("Mode").IsRequired().HasMaxLength(10).HasColumnType("character varying(10)"); b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");

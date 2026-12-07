@@ -126,6 +126,8 @@ public sealed class AiCompletionClient(HttpClient http, ISecretProtector secrets
             }
             throw new AiCompletionException("接口未返回有效文本，切换下一模型。");
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        { throw new AiCompletionException($"模型响应超过 {(webSearch ? 55 : model.TimeoutSeconds)} 秒超时。"); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
         { throw new AiCompletionException("接口连接或响应格式异常，切换下一模型。"); }
     }

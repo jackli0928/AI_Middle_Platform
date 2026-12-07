@@ -28,7 +28,7 @@ public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Questio
 public static class QuoteDialogue
 {
     private static readonly string[] Required = ["destination", "piece", "gross_weight", "volume"];
-    private static readonly HashSet<string> TextFields = ["origin", "destination", "cargo_type", "server_type", "packing", "customs", "delivery_time"];
+    private static readonly HashSet<string> TextFields = ["origin", "destination", "cargo_type", "company_code", "server_type", "packing", "customs", "delivery_time"];
     private static readonly HashSet<string> NumericFields = ["piece", "gross_weight", "volume"];
     private static readonly Regex NewTicket = new(@"新询价|另一票|另外一票|重新询价|新的一票", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     public static bool IsExplicitNewTicket(string message) => NewTicket.IsMatch(message);
@@ -89,7 +89,9 @@ public static class QuoteDialogue
             if (TextFields.Contains(property.Name) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
                 && (property.Name != "delivery_time" || DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", out var modelDate)
                     && QuoteDeliveryDateResolver.Resolve(customerMessage, QuoteDeliveryDateResolver.Today) == modelDate)
-                && (property.Name != "cargo_type" || QuoteCargoConditions.IsModelCargoTypeSupported(source, value.GetString()!.Trim())))
+                && (property.Name != "cargo_type" || QuoteCargoConditions.IsModelCargoTypeSupported(source, value.GetString()!.Trim()))
+                && (property.Name != "company_code" || AirlineCodeResolver.NormalizeCodes(value.GetString()) is { } modelCodes
+                    && modelCodes == AirlineCodeResolver.ParsePositive(source)))
                 patch[property.Name] = value.GetString()!.Trim();
             else if (property.Name == "piece" && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var pieces) && pieces > 0
                 && ValidPieceEvidence(source, pieces, property.Value)) patch[property.Name] = pieces;
@@ -124,6 +126,12 @@ public static class QuoteDialogue
         if (message.Contains("货型不确定", StringComparison.Ordinal)) state.CargoConditions.Clear();
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
+        if (AirlineCodeResolver.ParsePositive(message) is { } airlineCodes) patch["company_code"] = airlineCodes;
+        if (AirlineCodeResolver.ClearsPreference(message))
+        {
+            patch.Remove("company_code");
+            state.Fields.Remove("company_code");
+        }
         if (QuoteInquiryParser.HasAmbiguousGrossWeight(message))
         {
             patch.Remove("gross_weight");
@@ -168,8 +176,12 @@ public static class QuoteDialogue
             patch["origin"] = string.Join(',', Regex.Split(airportList[0].Groups["list"].Value, @"\s*[,，/／、]\s*")
                 .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal));
         else if (QuoteRouteResolver.ParseAlternativeOrigins(message) is { } alternatives) patch["origin"] = alternatives;
-        else if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
-        else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
+        else if (!(patch.TryGetValue("origin", out var existingOriginPatch)
+            && existingOriginPatch is string { } existingOriginCodes && existingOriginCodes.Contains(',')))
+        {
+            if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
+            else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
+        }
         if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*托", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
         var clearService = Regex.IsMatch(message, @"不要直飞|不要求直飞|直飞转飞均可");
         var clearCargo = Regex.IsMatch(message, @"不带电|无电池|不要带电|货型不确定");
@@ -179,6 +191,7 @@ public static class QuoteDialogue
             if (TextFields.Contains(name) && value is string text && text.Length is > 0 and <= 256)
             {
                 if (name is "origin" or "destination") text = QuoteRouteResolver.Normalize(text) ?? text.ToUpperInvariant();
+                if (name == "company_code") text = AirlineCodeResolver.NormalizeCodes(text) ?? "";
                 if (name == "delivery_time" && !DateOnly.TryParseExact(text, "yyyy-MM-dd", out _)) continue;
                 if (!Allowed(name, text)) continue;
                 state.Fields[name] = text;
@@ -298,7 +311,11 @@ public static class QuoteDialogue
             .Where(match => !NonPieceUnits.Contains(match.Groups["unit"].Value.ToLowerInvariant()))
             .Select(match => int.TryParse(match.Groups["count"].Value, out var count) ? count : 0)
             .Distinct().ToArray();
-        return candidates.Length == 1 && candidates[0] == pieces;
+        if (candidates.Length > 0) return candidates.Length == 1 && candidates[0] == pieces;
+        var numbers = Regex.Matches(source, @"(?<![\d.])\d{1,9}(?![\d.])").Cast<Match>()
+            .Select(match => int.TryParse(match.Value, out var count) ? count : 0).Distinct().ToArray();
+        return numbers.Length == 1 && numbers[0] == pieces && PieceEvidence.IsMatch(source)
+            && !WeightEvidence.IsMatch(source) && !VolumeEvidence.IsMatch(source);
     }
 
     private static bool Allowed(string name, string value) => name switch
@@ -309,6 +326,7 @@ public static class QuoteDialogue
         "customs" => value is "快件" or "9610",
         "origin" => value.Split(',').All(x => x.Length == 3 && x.All(char.IsAsciiLetter)),
         "destination" => value.Length == 3 && value.All(char.IsAsciiLetter),
+        "company_code" => AirlineCodeResolver.NormalizeCodes(value) == value,
         _ => true
     };
 }
