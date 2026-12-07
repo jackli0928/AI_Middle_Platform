@@ -205,6 +205,27 @@ internal static class AutomationTests
             && !BusinessResultConversation.IsFollowup("为什么天空是蓝色的")
             && !BusinessResultConversation.IsFollowup("总结今天的工作"),
             "结果追问与新的业务操作保持不同路由");
+        check(InformationContextDecision.Parse("{\"resultIndex\":0,\"needsWeb\":true,\"evidence\":\"BR 的 TPE-SIN\"}",
+                "BR 的 TPE-SIN续程是什么机型？", 2) is { ResultIndex: 0, NeedsWeb: true }
+            && InformationContextDecision.Parse("{\"resultIndex\":null,\"needsWeb\":false,\"evidence\":\"\"}",
+                "周末聊聊电影", 2).ResultIndex is null,
+            "结果关联与外部资料需求分别判定");
+        try
+        {
+            InformationContextDecision.Parse("{\"resultIndex\":2,\"needsWeb\":true,\"evidence\":\"BR\"}", "BR 机型", 2);
+            check(false, "不得引用候选范围之外的结果");
+        }
+        catch (JsonException) { check(true, "拒绝越界的结果关联"); }
+        try
+        {
+            InformationContextDecision.Parse("{\"resultIndex\":0,\"needsWeb\":false,\"evidence\":\"不存在\"}", "BR 机型", 1);
+            check(false, "结果关联必须有原文证据");
+        }
+        catch (JsonException) { check(true, "拒绝虚构的结果关联证据"); }
+        check(InformationContextDecision.MatchesExplicitCodes("BR 的 TPE-SIN续程是什么机型？", "方案 BR SZX-TPE-SIN")
+            && !InformationContextDecision.MatchesExplicitCodes("BR 的 TPE-SIN续程是什么机型？", "方案 CI SZX-TPE-SIN")
+            && InformationContextDecision.MatchesExplicitCodes("这条航线是什么机型？", "方案 BR SZX-TPE-SIN"),
+            "明确航司和航线代码时拒绝模型关联不匹配的旧结果");
         var pendingTicket = QuoteDialogue.Apply(new QuoteDialogueState(), "MXP数据增加到3pallets/808kgs/2.6cbm", new Dictionary<string, object>());
         pendingTicket.State.AwaitingTicketChoice = true;
         check(pendingTicket.Ready && ConversationRoute.IsAmendment("MXP数据增加到3pallets/808kgs/2.6cbm")
@@ -742,6 +763,14 @@ internal static class AutomationTests
             && !ChatWebSearchPolicy.ShouldSearch("clarify", "最新价格？", true)
             && !ChatWebSearchPolicy.ShouldSearch("chat", "今天深圳天气", false),
             "联网权限只开放给启用后的普通自由对话，业务及澄清路径禁止联网");
+        check(ChatWebSearchPolicy.ShouldSearchInformation("chat", "BR 的 TPE-SIN续程是什么机型？", true, true)
+            && ChatWebSearchPolicy.ShouldSearchInformation("result", "这条航线的实际执飞机型？", true, true)
+            && !ChatWebSearchPolicy.ShouldSearchInformation("result", "查一下刚才的报价", true, false)
+            && !ChatWebSearchPolicy.ShouldSearchInformation("quote", "今天实际运价", true, true)
+            && !ChatWebSearchPolicy.ShouldSearchInformation("tracking", "最新轨迹", true, true)
+            && !ChatWebSearchPolicy.ShouldSearchInformation("clarify", "当前情况", true, true)
+            && !ChatWebSearchPolicy.ShouldSearchInformation("chat", "今天深圳天气", false, true),
+            "外部资料只开放给信息对话，结果整理不误触发搜索");
         handler.Body = "{\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{\"sources\":[{\"url\":\"https://example.com/weather\"}]}},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"深圳天气需以当地气象信息为准。\"}]}]}";
         var searched = await client.CompleteWebConversationAsync(webModel, "规则", "查今天深圳天气", default);
         using (var request = JsonDocument.Parse(handler.Request))

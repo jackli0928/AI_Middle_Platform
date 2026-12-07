@@ -11,6 +11,10 @@ public static class ChatWebSearchPolicy
     public static bool ShouldSearch(string route, string message, bool enabled) =>
         enabled && route == "chat" && NeedsSearch(message);
 
+    public static bool ShouldSearchInformation(string route, string message, bool enabled, bool modelNeedsWeb) =>
+        enabled && (route == "chat" && (modelNeedsWeb || NeedsSearch(message))
+            || route == "result" && modelNeedsWeb);
+
     public static bool Supports(AiBot.Domain.AiModelEndpoint model) => model.ApiStyle == "responses"
         && model.ModelId.StartsWith("qwen4-", StringComparison.OrdinalIgnoreCase)
         && Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var endpoint)

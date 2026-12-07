@@ -157,7 +157,7 @@ internal static class PostgresTests
                 check(factory.Sockets.Count == 1, "后台自动连接已启用的机器人");
                 var socket = factory.Sockets.Last();
                 var quoteWorker = new QuoteWorker(provider.GetRequiredService<IServiceScopeFactory>(), gateway,
-                    provider.GetRequiredService<QuoteMcpClient>(), NullLogger<QuoteWorker>.Instance);
+                    provider.GetRequiredService<QuoteMcpClient>(), NullLogger<QuoteWorker>.Instance, quoteConfig);
                 await quoteWorker.StartAsync(default);
                 try
                 {
@@ -470,6 +470,32 @@ internal static class PostgresTests
                     check(ordFollowup.ReferencedResultId == ordResult.Id
                         && quoteStub.Arguments.Count == callsBeforeFollowup + 1,
                         "新询价完成后，后续追问自动引用新结果");
+                    var brSource = new ReceivedMessage(robot.Id, robot.Name, "br-reference-source", "br-reference-source",
+                        "amend-user", "", "single", "text", "BR SZX-TPE-SIN 方案", "{}", null);
+                    db.ReceivedMessages.Add(brSource);
+                    var brSnapshot = new BusinessResult(brSource, "quote",
+                        "方案 1 | BR SZX-TPE-SIN，参考运价 42.50 CNY/KG。", "{}");
+                    db.BusinessResults.Add(brSnapshot);
+                    var informationModel = new AiModelEndpoint();
+                    informationModel.Update("资料模型", "测试", "https://maas.qianwenaiapi.com/compatible-mode/v1/responses",
+                        "qwen4-max", "responses", secrets.Protect("test-key"), true, 15, 1024);
+                    db.AiModels.Add(informationModel);
+                    robot.ConfigureChatFallback(true, informationModel.Id, "");
+                    await db.SaveChangesAsync();
+                    quoteConfig["ChatWebSearch:Enabled"] = "true";
+                    fakeAi.GenerateForPrompt = (_, prompt, input) => prompt.StartsWith("只判断当前信息问题", StringComparison.Ordinal)
+                        ? "{\"resultIndex\":0,\"needsWeb\":true,\"evidence\":\"BR 的 TPE-SIN\"}"
+                        : "BR 续程机型需以具体航班和日期核验。";
+                    var aircraft = await AmendTurn("amend-br-aircraft", "BR 的 TPE-SIN续程是什么机型？");
+                    check(aircraft.Mode == "ai" && aircraft.ReferencedResultId == brSnapshot.Id
+                        && quoteStub.Arguments.Count == callsBeforeFollowup + 1
+                        && !fakeAi.Prompts.Last().Contains("42.50", StringComparison.Ordinal)
+                        && !fakeAi.Prompts.Last().Contains("API 结构化结果", StringComparison.Ordinal),
+                        $"结果后的航班资料问题引用对应方案并联网，搜索请求不携带报价数据且不重新询价（mode={aircraft.Mode}, result={aircraft.ReferencedResultId}, expected={brSnapshot.Id}, calls={quoteStub.Arguments.Count}）");
+                    quoteConfig["ChatWebSearch:Enabled"] = "false";
+                    robot.ConfigureChatFallback(true, quoteModel.Id, "");
+                    fakeAi.GenerateForPrompt = null;
+                    await db.SaveChangesAsync();
                     robot.ConfigureTracking(null); await db.SaveChangesAsync();
                     fakeAi.Generate = _ => "今天具体天气需要实时数据源；我可以讨论深圳的一般气候。";
                     var weatherChat = await AmendTurn("amend-weather-chat", "今天深圳的天气怎么样？");
