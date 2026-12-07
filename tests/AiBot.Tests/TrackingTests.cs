@@ -222,6 +222,8 @@ internal static class TrackingTests
             && handler.Requests.Last().Awb == awb && opened.Contains(handler.QueryNode)
             && await db.TrackingPushes.AnyAsync(x => x.Awb == awb && x.Node == handler.QueryNode),
             "打开主单详情即时调用查询 API，并在第一次渲染前保存新推送节点");
+        check(opened.Contains("订阅明细") && opened.Contains("jack@example.com") && opened.Contains("异常监控"),
+            "主单详情同时显示该票的订阅信息");
 
         before = handler.Requests.Count;
         var nodes = WebUtility.HtmlDecode(await client.GetStringAsync($"/Tracking/Nodes?awb={awb}&from=2026-11-20&to=2026-11-20&cached=true"));

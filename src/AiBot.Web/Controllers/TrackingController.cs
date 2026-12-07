@@ -54,6 +54,8 @@ public sealed class TrackingController(BotDbContext db, TrackingHistory history,
         ViewBag.To = to?.ToString("yyyy-MM-dd");
         ViewBag.Refresh = await db.TrackingRefreshes.AsNoTracking().SingleOrDefaultAsync(x => x.Awb == awb, ct);
         ViewBag.CanRefresh = canRefresh;
+        ViewBag.Subscriptions = await db.TrackingSubscriptions.AsNoTracking()
+            .Where(x => x.Awb == awb).OrderBy(x => x.Type).ThenBy(x => x.Email).ToListAsync(ct);
         var result = await ReadPageAsync(query.OrderByDescending(x => x.PushTime).ThenBy(x => x.Node), page, ct);
         return View(result);
     }
