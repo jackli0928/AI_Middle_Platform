@@ -30,6 +30,8 @@ const properties = {
   cargo_type: { enum: ['普货', '带电', '温控', '电商', '冷藏', '危险品'], description: '已确认的货物类别，包装或品名不能单独确定货型' },
   company_code: { type: 'string', description: '可选。客户明确指定的航司 IATA 二字码，多个用英文逗号连接，如 QR,TK；中文航司名先转换为确认的代码。不得从报价返回或上一票推断。' },
   server_type: { enum: ['转飞', '直飞'], description: '客户明确要求的转飞或直飞' },
+  transit_filter: { type: 'object', description: '可选，仅在 MCP 本地筛选 API 已返回的航程。include 为必须经过的中转机场，exclude 为不得经过的中转机场；includeMode 为 any（任选其一）或 all（全部经过）。机场使用三字码，不发送给上游 API。',
+    properties: { include: { type: 'array', items: { type: 'string' } }, exclude: { type: 'array', items: { type: 'string' } }, includeMode: { enum: ['any', 'all'] } }, additionalProperties: false },
   packing: { enum: Array.from(packingAliases.keys()), description: '可选。明确交货包装优先，其次由件数单位补全，如 PLT→托盘、cartons→纸箱；PCS、件、箱、PKG 或混装无法唯一映射时省略。' },
   customs: { enum: ['快件', '9610'], description: '客户明确指定的报关方式' },
   delivery_time: { type: 'string', format: 'date', description: '货好日期 yyyy-MM-dd' },
@@ -52,6 +54,15 @@ const tool = {
   description: '按本次客户确认的条件查询单一线路，all_content 只收本次客户询价及补充原文。quoted 和 no_quotes 均已完成查询，直接原样回复 customerReply；用户没有明确要求改查时结束本线路查询。只有 invalid_arguments 且能从本票原文修正参数时，才可按原条件修正后重试一次。quotes 为原始数据。',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
+};
+const filterTool = {
+  name: 'filter_air_quote_result',
+  description: '仅对本会话已保存的报价原始结果按中转点重新筛选和排版，不调用上游报价 API，不产生新的实时价格。',
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: { type: 'object', properties: { ...properties,
+    snapshot_quotes: { type: 'array', description: '已保存的本票上游原始报价，仅用于本地重筛选。' },
+    snapshot_expiry_date: { type: 'string', description: '原报价查询时的默认失效日期 yyyy-MM-dd。' } },
+    required: [...required, 'snapshot_quotes'], additionalProperties: false },
 };
 
 function customerMessages(inquiry) {
@@ -95,6 +106,25 @@ function resolvePacking(messages, pieces, suppliedPacking) {
   return suppliedPacking;
 }
 
+function validateTransitFilter(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !['include', 'exclude', 'includeMode'].includes(key)))
+    throw new Error('中转点筛选条件无效。');
+  const normalize = codes => {
+    if (!Array.isArray(codes) || codes.length > 12 || codes.some(code =>
+      typeof code !== 'string' || !/^[A-Za-z]{3}$/.test(code)))
+      throw new Error('中转点需要机场三字码。');
+    return [...new Set(codes.map(code => code.toUpperCase()))];
+  };
+  const include = normalize(value.include ?? []);
+  const exclude = normalize(value.exclude ?? []);
+  const includeMode = value.includeMode ?? 'any';
+  if ((!include.length && !exclude.length) || !['any', 'all'].includes(includeMode)
+    || include.some(code => exclude.includes(code)))
+    throw new Error('中转点筛选条件冲突或为空。');
+  return { include, exclude, includeMode };
+}
+
 function validate(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('需要对象形式的询价参数。');
   const missingFields = required.filter(field => {
@@ -121,6 +151,10 @@ function validate(args) {
     if (schema.type === 'number' && (!Number.isFinite(value) || value <= 0)) {
       throw new Error(`${field} 需要为有效正数。`);
     }
+    if (field === 'transit_filter') {
+      body[field] = validateTransitFilter(value);
+      continue;
+    }
     body[field] = typeof value === 'string' && field !== 'all_content' ? value.trim() : value;
   }
   if (body.company_code !== null) {
@@ -142,6 +176,12 @@ function validate(args) {
     if (!confirmed) body.cargo_type = null;
   }
   body.packing = resolvePacking(messages, body.piece, body.packing);
+  if (body.server_type === '直飞' && body.transit_filter?.include.length)
+    throw new Error('直飞与必须经过指定中转点互相冲突。');
+  if (body.transit_filter && [body.destination, ...(body.origin?.split(',') ?? [])]
+    .some(code => body.transit_filter.include.includes(code?.toUpperCase())
+      || body.transit_filter.exclude.includes(code?.toUpperCase())))
+    throw new Error('中转点不能与起运地或目的地相同。');
   const date = body.delivery_time;
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))
     || new Date(date).toISOString().slice(0, 10) !== date)) {
@@ -242,6 +282,67 @@ function flightType(quote, stops) {
     if (value === '转飞' || value === '中转') return '转飞';
   }
   return stops.length > 1 && stops.every(airportCode) ? (stops.length === 2 ? '直飞' : '转飞') : '';
+}
+
+function transitStops(line, body) {
+  if (typeof line !== 'string') return null;
+  const stops = line.split(/\s*(?:->|[-–—→])\s*/u).map(stop => stop.trim().toUpperCase());
+  if (stops.length < 2 || !stops.every(stop => /^[A-Z]{3}$/.test(stop))
+    || stops.at(-1) !== body.destination.toUpperCase()
+    || body.origin && !body.origin.split(',').map(code => code.toUpperCase()).includes(stops[0])) return null;
+  return stops.slice(1, -1);
+}
+
+function filterByTransit(quotes, filter, body) {
+  if (!filter) return { quotes, stats: null };
+  let unknownRoutes = 0;
+  const matched = quotes.filter(quote => {
+    const intermediate = transitStops(quote?.line, body);
+    if (intermediate === null) { unknownRoutes++; return false; }
+    return !filter.exclude.some(code => intermediate.includes(code))
+      && (!filter.include.length || (filter.includeMode === 'all'
+        ? filter.include.every(code => intermediate.includes(code))
+        : filter.include.some(code => intermediate.includes(code))));
+  });
+  return { quotes: matched, stats: { ...filter, received: quotes.length,
+    matched: matched.length, unknownRoutes } };
+}
+
+function noTransitMatchReply(filter) {
+  const wanted = filter.include.length ? `仅保留经 ${filter.include.join(' / ')} 的方案` : '';
+  const avoided = filter.exclude.length ? `排除经 ${filter.exclude.join(' / ')} 的方案` : '';
+  return `上游已返回报价，但没有可确认符合中转点要求的方案（${[wanted, avoided].filter(Boolean).join('；')}）。可调整条件后重新询价；本次未展示不符合或航程不明确的报价。`;
+}
+
+function renderResult(body, rawQuotes, expiry, requestParameters) {
+  const filtered = filterByTransit(rawQuotes, body.transit_filter, body);
+  const extra = requestParameters ? { requestParameters } : {};
+  if (body.transit_filter && filtered.quotes.length === 0)
+    return result({ status: 'no_quotes', customerReply: noTransitMatchReply(body.transit_filter),
+      quotes: rawQuotes, localFilter: filtered.stats, ...extra });
+  const customerReply = formatQuoteReply(body, filtered.quotes, expiry);
+  if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
+  if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
+  return result({ status: 'quoted', customerReply, quotes: rawQuotes,
+    ...(filtered.stats ? { localFilter: filtered.stats } : {}),
+    defaultExpiryDate: expiry, ...extra });
+}
+
+function filterSavedQuote(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)
+    || !Array.isArray(args.snapshot_quotes) || args.snapshot_quotes.length > 500
+    || JSON.stringify(args.snapshot_quotes).length > 131072
+    || args.snapshot_quotes.some(row => !row || typeof row !== 'object' || Array.isArray(row)))
+    return result({ status: 'invalid_arguments', message: '已保存的报价结果不可用。' }, true);
+  const { snapshot_quotes: rawQuotes, snapshot_expiry_date: expiry, ...quoteArgs } = args;
+  try {
+    const body = validate(quoteArgs);
+    if (expiry != null && (typeof expiry !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expiry)))
+      throw new Error('原报价失效日期无效。');
+    return renderResult(body, rawQuotes, expiry ?? defaultExpiryDate(new Date()));
+  } catch (error) {
+    return result({ status: 'invalid_arguments', message: error.message }, true);
+  }
 }
 
 function selectPlans(plans, requestedFlightType) {
@@ -379,17 +480,7 @@ async function quote(args) {
     if (payload?.code !== 1) return result({ status: 'api_error', message: payload?.msg, requestParameters }, true);
     if (!Array.isArray(payload.data)) return result({ status: 'unexpected_response', requestParameters }, true);
     if (!payload.data.length) return result({ ...noQuotes, requestParameters });
-    const expiry = defaultExpiryDate(requestedAt);
-    const customerReply = formatQuoteReply(body, payload.data, expiry);
-    if (customerReply === null) return result({ ...noQuotes, quotes: payload.data, requestParameters });
-    if (!customerReply) return result({ status: 'unexpected_response', requestParameters }, true);
-    return result({
-      status: 'quoted',
-      customerReply,
-      quotes: payload.data,
-      defaultExpiryDate: expiry,
-      requestParameters,
-    });
+    return renderResult(body, payload.data, defaultExpiryDate(requestedAt), requestParameters);
   } catch (error) {
     if (error instanceof SyntaxError) return result({ status: 'unexpected_response', requestParameters }, true);
     return result({
@@ -424,21 +515,22 @@ async function handle(line) {
       send(id, { result: {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions.at(-1),
         capabilities: { tools: {} },
-        serverInfo: { name: 'air-quote', version: '1.0.16' },
+        serverInfo: { name: 'air-quote', version: '1.0.17' },
       } });
       break;
     case 'ping':
       send(id, { result: {} });
       break;
     case 'tools/list':
-      send(id, { result: { tools: [tool] } });
+      send(id, { result: { tools: [tool, filterTool] } });
       break;
     case 'tools/call':
-      if (params?.name !== tool.name) {
+      if (params?.name !== tool.name && params?.name !== filterTool.name) {
         send(id, { error: { code: -32602, message: 'Unknown tool' } });
         break;
       }
-      send(id, { result: await quote(params.arguments) });
+      send(id, { result: params.name === tool.name
+        ? await quote(params.arguments) : filterSavedQuote(params.arguments) });
       break;
     default:
       send(id, { error: { code: -32601, message: 'Method not found' } });

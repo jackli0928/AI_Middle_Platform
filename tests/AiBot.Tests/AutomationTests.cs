@@ -166,6 +166,39 @@ internal static class AutomationTests
             && (double)szxOrdStep.Calls[0]["gross_weight"] == 4811
             && Math.Abs((double)szxOrdStep.Calls[0]["volume"] - 4.02) < 0.000001,
             "起运地-目的地航线与无单位紧凑货物数据共同进入报价查询");
+        const string transitInquiry = "SZX-SIN 3件750KG5.63方，只经TPE，不要经多哈，报价";
+        var transitPatch = QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"transit":{"evidence":"只经TPE，不要经多哈","include":[{"code":"TPE","evidence":"只经TPE"}],"exclude":[{"code":"DOH","evidence":"不要经多哈"}],"includeMode":"any","replace":true}}
+            """, transitInquiry);
+        var transitStep = QuoteDialogue.Apply(new QuoteDialogueState(), transitInquiry, transitPatch);
+        using var transitCall = JsonSerializer.SerializeToDocument(transitStep.Calls.Single());
+        var filter = transitCall.RootElement.GetProperty("transit_filter");
+        check(transitStep.Ready && filter.GetProperty("include")[0].GetString() == "TPE"
+            && filter.GetProperty("exclude")[0].GetString() == "DOH"
+            && !transitCall.RootElement.TryGetProperty("transit", out _),
+            "自然语言中的指定和排除中转点经原文证据进入 MCP 本地筛选参数");
+        var ungroundedTransit = QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"transit":{"evidence":"只经TPE","include":[{"code":"DOH","evidence":"只经TPE"}],"exclude":[]}}
+            """, transitInquiry);
+        var unsafeTransit = QuoteDialogue.Apply(new QuoteDialogueState(), transitInquiry, ungroundedTransit);
+        check(!ungroundedTransit.ContainsKey("__transit") && !unsafeTransit.Ready
+            && unsafeTransit.Question!.Contains("中转点限制"),
+            "模型虚构机场或不可用时不忽略客户中转限制直接返回未筛选报价");
+        check(!QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"transit":{"evidence":"不要经DOH","include":[{"code":"DOH","evidence":"不要经DOH"}],"exclude":[]}}
+            """, "不要经DOH").ContainsKey("__transit")
+            && !QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"transit":{"evidence":"不要经DOH","clear":true}}
+            """, "不要经DOH").ContainsKey("__transit"),
+            "拒绝模型把排除中转点误判为必须经过或取消限制");
+        var transitState = new TransitFilterState();
+        TransitQuoteFilter.Apply(transitState, new TransitFilterUpdate(["TPE"], [], "any", true, false));
+        TransitQuoteFilter.Apply(transitState, new TransitFilterUpdate([], ["DOH"], "any", false, false));
+        check(transitState.Include.SequenceEqual(["TPE"]) && transitState.Exclude.SequenceEqual(["DOH"]),
+            "后续补充排除条件保留同票已确认的允许中转点");
+        TransitQuoteFilter.Apply(transitState, new TransitFilterUpdate(["HKG"], [], "any", true, false));
+        check(transitState.Include.SequenceEqual(["HKG"]) && transitState.Exclude.Count == 0,
+            "明确更正整套中转要求时清除旧票条件");
         var roleTurns = ChatConversation.CreateTurns([("你好", "你好！"), ("我叫什么？", "你还没有告诉我名字。")], "继续聊");
         check(roleTurns.Count == 5 && roleTurns[0] == new ChatTurn("user", "你好")
             && roleTurns[1] == new ChatTurn("assistant", "你好！")
@@ -852,6 +885,12 @@ internal static class AutomationTests
         quoteHandler.ToolBody = "{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"status\\\":\\\"invalid_arguments\\\",\\\"missingFields\\\":[\\\"volume\\\"]}\"}]}}";
         try { await quoteClient.QuoteAsync(quoteArgs.RootElement, default); check(false, "MCP 缺项应抛出"); }
         catch (QuoteMcpInputException ex) { check(ex.MissingFields.SequenceEqual(["volume"]), "MCP invalid_arguments 缺项安全传递给追问流程"); }
+        quoteHandler.ToolBody = "{\"result\":{\"structuredContent\":{\"status\":\"no_quotes\",\"customerReply\":\"上游已返回报价，但没有符合 TPE 中转限制的方案。\",\"localFilter\":{\"matched\":0},\"quotes\":[{}]}}}";
+        check((await quoteClient.QuoteAsync(quoteArgs.RootElement, default, toolOverride: "filter_air_quote_result"))
+                .Contains("没有符合 TPE", StringComparison.Ordinal)
+            && quoteHandler.Tool == "filter_air_quote_result",
+            "已保存报价的本地筛选无匹配时保留准确提示，不误报上游没有运价");
+        quoteHandler.ToolBody = null;
 
         var nodeAvailable = false;
         try

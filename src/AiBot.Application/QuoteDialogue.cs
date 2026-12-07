@@ -18,6 +18,7 @@ public sealed class QuoteDialogueState
     public List<QuoteCargoCondition> CargoConditions { get; set; } = [];
     public bool BaseRateApproved { get; set; }
     public bool AwaitingImageConfirmation { get; set; }
+    public TransitFilterState Transit { get; set; } = new();
 }
 
 public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Question, IReadOnlyList<Dictionary<string, object>> Calls)
@@ -104,6 +105,8 @@ public static class QuoteDialogue
             var extracted = QuoteCargoConditions.ParseModelConditions(conditions, customerMessage);
             if (extracted.Count > 0) patch["__conditions"] = extracted;
         }
+        if (TransitQuoteFilter.ParseModelUpdate(document.RootElement, customerMessage) is { } transit)
+            patch["__transit"] = transit;
         return patch;
     }
 
@@ -117,6 +120,9 @@ public static class QuoteDialogue
             ? [] : AirportHints(state.CustomerMessages[^1]);
         var hasPriorMessage = state.CustomerMessages.Count > 0;
         state.CustomerMessages.Add(message);
+        if (modelPatch.TryGetValue("__transit", out var transitValue) && transitValue is TransitFilterUpdate transitUpdate)
+            TransitQuoteFilter.Apply(state.Transit, transitUpdate);
+        else if (TransitQuoteFilter.MayContainRestriction(message)) state.Transit.NeedsClarification = true;
         var conditionUpdates = QuoteCargoConditions.Scan(message).ToList();
         if (modelPatch.TryGetValue("__conditions", out var extra) && extra is IReadOnlyList<QuoteCargoCondition> modelConditions)
             conditionUpdates.AddRange(modelConditions);
@@ -251,6 +257,16 @@ public static class QuoteDialogue
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
                 + "。当前报价接口无法单独筛选这些条件，直接查询不能保证适用价格。若只需要基础参考价，请回复“仅查基础运价”；实际承运和适用价格仍需人工确认。", []);
 
+        if (state.Transit.NeedsClarification)
+            return new(state, "请确认本票的中转点限制：哪些机场必须经过，哪些机场不能经过？可直接回复机场三字码及要求。确认前不会返回未筛选的报价。", []);
+        if (state.Transit.Include.Count > 0 && state.Fields.GetValueOrDefault("server_type") == "直飞")
+            return new(state, "本票同时要求直飞和经过指定中转点，请确认以哪项为准。", []);
+        if (state.Transit.Include.Contains(state.Fields["destination"])
+            || state.Transit.Exclude.Contains(state.Fields["destination"])
+            || state.Fields.TryGetValue("origin", out var transitOrigin)
+                && transitOrigin.Split(',').Any(code => state.Transit.Include.Contains(code) || state.Transit.Exclude.Contains(code)))
+            return new(state, "中转点不能与本票起运地或目的地相同，请确认实际要限制的中转机场。", []);
+
         var args = new Dictionary<string, object>();
         foreach (var (name, value) in state.Fields)
         {
@@ -258,6 +274,9 @@ public static class QuoteDialogue
                 : name is "gross_weight" or "volume" ? double.Parse(value, CultureInfo.InvariantCulture) : value;
         }
         args["all_content"] = string.Join("\n", state.CustomerMessages);
+        if (state.Transit.Active)
+            args["transit_filter"] = new { include = state.Transit.Include,
+                exclude = state.Transit.Exclude, includeMode = state.Transit.IncludeMode };
         return new(state, null, [args]);
     }
 

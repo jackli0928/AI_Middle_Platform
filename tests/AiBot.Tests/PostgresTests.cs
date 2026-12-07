@@ -694,6 +694,40 @@ internal static class PostgresTests
                         && await db.QuoteDrafts.AsNoTracking().AnyAsync(x => x.RobotId == robot.Id
                             && x.SenderUserId == "scheme-user" && x.Status == "collecting"),
                         "不含报价关键词的航线方案请求经模型意图进入报价草稿，缺件重体时不调用 API");
+                    quoteStub.CustomerReply = "模拟中转报价";
+                    quoteStub.Quotes = JsonSerializer.SerializeToElement(new[] {
+                        new { company_code = "BR", line = "SZX-TPE-SIN", price = "40.5" },
+                        new { company_code = "QR", line = "SZX-DOH-SIN", price = "41" } });
+                    fakeAi.GenerateForPrompt = (_, prompt, input) =>
+                        prompt.StartsWith("只判断当前信息问题", StringComparison.Ordinal)
+                            ? "{\"resultIndex\":0,\"needsWeb\":false,\"filtersExistingResult\":true,\"evidence\":\""
+                                + (input.Contains("刚才", StringComparison.Ordinal) ? "刚才" : "再避开TPE") + "\"}"
+                        : prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
+                            ? "{\"route\":\"result\"}"
+                        : prompt.StartsWith("只提取用户当前消息对已返回报价", StringComparison.Ordinal)
+                            ? input.Contains("再避开TPE", StringComparison.Ordinal)
+                                ? "{\"fields\":{},\"transit\":{\"evidence\":\"再避开TPE\",\"include\":[],\"exclude\":[{\"code\":\"TPE\",\"evidence\":\"避开TPE\"}],\"includeMode\":\"any\",\"replace\":false}}"
+                                : "{\"fields\":{},\"transit\":{\"evidence\":\"只留经DOH\",\"include\":[{\"code\":\"DOH\",\"evidence\":\"经DOH\"}],\"exclude\":[],\"includeMode\":\"any\",\"replace\":true}}"
+                        : "{\"fields\":{},\"transit\":{\"evidence\":\"只经TPE，不要经多哈\",\"include\":[{\"code\":\"TPE\",\"evidence\":\"只经TPE\"}],\"exclude\":[{\"code\":\"DOH\",\"evidence\":\"不要经多哈\"}],\"includeMode\":\"any\",\"replace\":true}}";
+                    var transitQuote = await SingaporeTurn("transit-quote", "SZX-SIN 3件750KG5.63方，只经TPE，不要经多哈，报价", "transit-user");
+                    var transitArgs = quoteStub.Arguments.Last();
+                    check(transitQuote.Mode == "quote" && transitArgs.GetProperty("transit_filter").GetProperty("include")[0].GetString() == "TPE"
+                        && transitArgs.GetProperty("transit_filter").GetProperty("exclude")[0].GetString() == "DOH",
+                        "自然语言中转限制进入原报价流程的 MCP 本地筛选参数");
+                    var apiCallsBeforeFilter = quoteStub.Arguments.Count;
+                    var filteredQuote = await SingaporeTurn("transit-followup", "把刚才报价只留经DOH的方案", "transit-user");
+                    check(filteredQuote.Mode == "ai" && filteredQuote.ReplyContent.Contains("未重新查询实时价格")
+                        && quoteStub.Arguments.Count == apiCallsBeforeFilter && quoteStub.FilterArguments.Count == 1
+                        && quoteStub.FilterArguments.Last().GetProperty("transit_filter").GetProperty("include")[0].GetString() == "DOH",
+                        "已返回报价的中转筛选使用保存的原始结果，不重复调用上游报价 API");
+                    var filterRevision = await SingaporeTurn("transit-followup-2", "再避开TPE", "transit-user");
+                    var revisedFilter = quoteStub.FilterArguments.Last().GetProperty("transit_filter");
+                    check(filterRevision.Mode == "ai" && quoteStub.Arguments.Count == apiCallsBeforeFilter
+                        && quoteStub.FilterArguments.Count == 2
+                        && revisedFilter.GetProperty("include")[0].GetString() == "DOH"
+                        && revisedFilter.GetProperty("exclude")[0].GetString() == "TPE",
+                        "连续结果追问基于上次已筛选快照追加限制，仍不重新查价");
+                    quoteStub.Quotes = null;
                     fakeAi.GenerateForPrompt = null;
                 }
                 finally { using var quoteShutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await quoteWorker.StopAsync(quoteShutdown.Token); }
@@ -771,6 +805,8 @@ internal static class PostgresTests
     private sealed class QuoteStubHandler : HttpMessageHandler
     {
         public ConcurrentQueue<JsonElement> Arguments { get; } = new();
+        public ConcurrentQueue<JsonElement> FilterArguments { get; } = new();
+        public JsonElement? Quotes { get; set; }
         public string CustomerReply { get; set; } = "群聊测试报价";
         public string? PausedDestination { get; set; }
         public TaskCompletionSource ResumePausedQuote { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -779,14 +815,22 @@ internal static class PostgresTests
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var method = json.RootElement.GetProperty("method").GetString();
             var requestArgs = method == "tools/call" ? json.RootElement.GetProperty("params").GetProperty("arguments") : default;
-            if (method == "tools/call") Arguments.Enqueue(requestArgs.Clone());
-            if (method == "tools/call" && json.RootElement.GetProperty("params").GetProperty("arguments")
+            var toolName = method == "tools/call" ? json.RootElement.GetProperty("params").GetProperty("name").GetString() : null;
+            if (toolName == "get_air_quote") Arguments.Enqueue(requestArgs.Clone());
+            if (toolName == "filter_air_quote_result") FilterArguments.Enqueue(requestArgs.Clone());
+            if (toolName == "get_air_quote" && json.RootElement.GetProperty("params").GetProperty("arguments")
                 .GetProperty("destination").GetString() == PausedDestination)
                 await ResumePausedQuote.Task.WaitAsync(ct);
+            object? reply = method != "tools/call" ? null : toolName == "filter_air_quote_result"
+                ? new { status = "quoted", customerReply = "模拟重筛选报价", quotes = requestArgs.GetProperty("snapshot_quotes"),
+                    defaultExpiryDate = "2026-12-10" }
+                : (object)new { status = "quoted", customerReply = CustomerReply, quotes = Quotes,
+                    requestParameters = requestArgs.EnumerateObject().Where(x => x.Name != "transit_filter")
+                        .ToDictionary(x => x.Name, x => x.Value.Clone()) };
             var body = method switch
             {
                 "initialize" => "{\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}",
-                "tools/call" => JsonSerializer.Serialize(new { result = new { structuredContent = new { status = "quoted", customerReply = CustomerReply, requestParameters = requestArgs } } }),
+                "tools/call" => JsonSerializer.Serialize(new { result = new { structuredContent = reply } }),
                 _ => "{}"
             };
             return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

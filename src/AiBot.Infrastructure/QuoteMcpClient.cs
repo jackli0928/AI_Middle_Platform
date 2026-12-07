@@ -50,12 +50,14 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
                 && url.Scheme is "https" or "http");
 
     public async Task<string> QuoteAsync(JsonElement arguments, CancellationToken ct, Action<QuoteMcpDiagnostics>? diagnostics = null,
-        Action<string>? resultCapture = null)
+        Action<string>? resultCapture = null, string? toolOverride = null)
     {
         if (!Configured) throw new InvalidOperationException("报价 MCP 尚未配置。");
         ValidateAirportCodes(arguments);
         var url = configuration["QuoteMcp:Url"]!;
-        var tool = configuration["QuoteMcp:ToolName"]!;
+        if (toolOverride is not null and not "filter_air_quote_result")
+            throw new ArgumentException("报价工具名称无效。", nameof(toolOverride));
+        var tool = toolOverride ?? configuration["QuoteMcp:ToolName"]!;
         var token = configuration["QuoteMcp:Token"];
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
@@ -110,7 +112,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         if (payload.TryGetProperty("structuredContent", out var noQuote) && noQuote.ValueKind == JsonValueKind.Object
             && noQuote.TryGetProperty("status", out var emptyStatus) && emptyStatus.GetString() == "no_quotes")
         { diagnostics?.Invoke(QuoteMcpDiagnostics.From(noQuote)); Capture(noQuote, resultCapture);
-            return "当前条件下暂无运价";
+            return NoQuoteReply(noQuote);
         }
         if (payload.TryGetProperty("structuredContent", out var structured) && structured.ValueKind == JsonValueKind.Object
             && structured.TryGetProperty("status", out var quoteStatus) && quoteStatus.GetString() == "quoted"
@@ -132,7 +134,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
                 }
                 if (parsed.RootElement.TryGetProperty("status", out var status) && status.GetString() == "no_quotes")
                 { diagnostics?.Invoke(QuoteMcpDiagnostics.From(parsed.RootElement)); Capture(parsed.RootElement, resultCapture);
-                    return "当前条件下暂无运价";
+                    return NoQuoteReply(parsed.RootElement);
                 }
             }
         }
@@ -186,7 +188,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             var data = quote.RootElement;
             diagnostics?.Invoke(QuoteMcpDiagnostics.From(data));
             Capture(data, resultCapture);
-            if (data.GetProperty("status").GetString() == "no_quotes") return "当前条件下暂无运价";
+            if (data.GetProperty("status").GetString() == "no_quotes") return NoQuoteReply(data);
             if (data.GetProperty("status").GetString() != "quoted") throw new InvalidOperationException("报价 MCP 未返回有效报价。");
             return ValidateReply(data.GetProperty("customerReply").GetString());
         }
@@ -208,6 +210,11 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         if (string.IsNullOrWhiteSpace(reply) || reply.Length > 16384) throw new InvalidOperationException("报价回复为空或过长。");
         return reply;
     }
+
+    private static string NoQuoteReply(JsonElement data) =>
+        data.TryGetProperty("localFilter", out var filter) && filter.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty("customerReply", out var reply) && reply.ValueKind == JsonValueKind.String
+            ? ValidateReply(reply.GetString()) : "当前条件下暂无运价";
 
     private static void ThrowIfToolError(JsonElement payload)
     {
