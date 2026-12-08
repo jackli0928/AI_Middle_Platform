@@ -54,6 +54,12 @@ public static partial class QuoteInquiryParser
         }
         if (selected is not null && int.TryParse(selected.Groups[1].Value, out var count) && count > 0)
             fields["piece"] = count;
+        if (!fields.ContainsKey("piece"))
+        {
+            var barePieces = BarePieceCountPattern().Matches(content);
+            if (barePieces.Count == 1 && int.TryParse(barePieces[0].Groups["count"].Value, out var bareCount)
+                && bareCount > 0) fields["piece"] = bareCount;
+        }
 
         AddPositiveNumber(fields, "gross_weight", WeightPattern().Matches(content).Cast<Match>()
             .Where(match => !IsVolumetricWeight(content, match)));
@@ -184,7 +190,7 @@ public static partial class QuoteInquiryParser
     [GeneratedRegex(@"刚才|之前|上次|那条|上一份|前一份")]
     private static partial Regex PriorReferencePattern();
 
-    [GeneratedRegex(@"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex StandaloneAirportPattern();
 
     [GeneratedRegex(@"^" + PieceUnitPattern + @"$", RegexOptions.IgnoreCase)]
@@ -198,6 +204,9 @@ public static partial class QuoteInquiryParser
 
     [GeneratedRegex(@"(?:总件数|合计|总计|共)\s*[:：]?\s*(\d{1,9})\s*" + PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex TotalPiecePattern();
+
+    [GeneratedRegex(@"(?:总件数|件数|合计|总计|共)\s*[:：]?\s*(?<count>\d{1,9})(?![\d\p{L}])|(?<![\d.])(?<count>\d{1,9})\s*(?:[/／,，]|\s)\s*\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex BarePieceCountPattern();
 
     [GeneratedRegex(@"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex WeightPattern();

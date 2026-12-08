@@ -86,8 +86,6 @@ public static class QuoteVolumeResolver
         calculated = Math.Round(calculated, 9, MidpointRounding.AwayFromZero);
         if (calculated <= 0) return Incomplete(pieces, "有效的尺寸和件数");
 
-        if (declared is { } stated && Math.Abs(stated - calculated) > Math.Max(0.005, calculated * 0.02))
-            return new(pieces, null, $"总体积申报为 {stated.ToString(CultureInfo.InvariantCulture)} m³、按尺寸计算为 {calculated.ToString(CultureInfo.InvariantCulture)} m³，需确认正确值");
         return new(pieces, declared ?? calculated, null);
     }
 

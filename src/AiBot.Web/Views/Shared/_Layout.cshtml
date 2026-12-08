@@ -1,7 +1,7 @@
 @{ var controller = ViewContext.RouteData.Values["controller"]?.ToString(); var action = ViewContext.RouteData.Values["action"]?.ToString(); }
 <!DOCTYPE html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>@ViewData["Title"] · Li AI 中台</title><link rel="icon" href="~/favicon.svg" type="image/svg+xml"/><link rel="stylesheet" href="~/css/site.css" asp-append-version="true"/><link rel="stylesheet" href="~/css/message-details.css" asp-append-version="true"/></head>
+<head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>@ViewData["Title"] · Li AI 中台</title><link rel="icon" href="~/favicon.svg" type="image/svg+xml"/><link rel="stylesheet" href="~/css/site.css" asp-append-version="true"/><link rel="stylesheet" href="~/css/message-details.css" asp-append-version="true"/>@if (ViewContext.RouteData.Values["controller"]?.ToString() == "AirlineSizeRules") { <link rel="stylesheet" href="~/css/airline-size-rules.css" asp-append-version="true"/> }</head>
 <body>
 <partial name="_Icons"/>
 <aside class="sidebar" id="sidebar">
@@ -23,6 +23,7 @@
   <a class="nav-item @(controller == "Knowledge" ? "active" : "")" asp-controller="Knowledge" asp-action="Index"><svg><use href="#i-list"/></svg>知识库问答</a>
   <div class="nav-label">系统配置</div>
   <a class="nav-item @(controller == "AiModels" ? "active" : "")" asp-controller="AiModels" asp-action="Index"><svg><use href="#i-bot"/></svg>AI 模型接口</a>
+  <a class="nav-item @(controller == "AirlineSizeRules" ? "active" : "")" asp-controller="AirlineSizeRules" asp-action="Index"><svg><use href="#i-list"/></svg>航司超限规则</a>
   <div class="nav-label">账号管理</div>
   <a class="nav-item @(controller == "Account" ? "active" : "")" asp-controller="Account" asp-action="Password"><svg><use href="#i-key"/></svg>账号安全</a>
  </nav>

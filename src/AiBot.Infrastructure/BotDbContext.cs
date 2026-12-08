@@ -19,9 +19,20 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
     public DbSet<TrackingSubscription> TrackingSubscriptions => Set<TrackingSubscription>();
     public DbSet<TrackingPush> TrackingPushes => Set<TrackingPush>();
     public DbSet<TrackingRefresh> TrackingRefreshes => Set<TrackingRefresh>();
+    public DbSet<AirlineSizeRule> AirlineSizeRules => Set<AirlineSizeRule>();
     protected override void OnModelCreating(ModelBuilder model)
     {
         model.HasDefaultSchema("ai_bot");
+        model.Entity<AirlineSizeRule>(b => {
+            b.ToTable("airline_size_rules"); b.HasKey(x => x.Id);
+            b.Property(x => x.AirlineCode).HasMaxLength(2); b.Property(x => x.AircraftType).HasMaxLength(40);
+            b.Property(x => x.AircraftCategory).HasMaxLength(24);
+            b.Property(x => x.Origin).HasMaxLength(3); b.Property(x => x.Destination).HasMaxLength(3);
+            b.Property(x => x.FlightNumber).HasMaxLength(20); b.Property(x => x.Compartment).HasMaxLength(80);
+            b.Property(x => x.LimitType).HasMaxLength(12); b.Property(x => x.SourceUrl).HasMaxLength(1024);
+            b.Property(x => x.SourceNote).HasMaxLength(2000);
+            b.HasIndex(x => new { x.AirlineCode, x.FlightNumber, x.AircraftType, x.Origin, x.Destination });
+        });
         model.Entity<ApiRequestLog>(b => {
             b.ToTable("api_request_logs"); b.HasKey(x => x.Id);
             b.Property(x => x.Service).HasMaxLength(24);

@@ -37,7 +37,7 @@ public static class QuoteDialogue
     private static readonly Regex AirportOriginList = new(@"(?<![A-Za-z])(?<list>[A-Za-z]{3}(?:\s*[,，/／、]\s*[A-Za-z]{3}){1,4})\s+to\s+[A-Za-z]{3}(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex PieceEvidence = new(@"件|箱|托|(?<![A-Za-z])" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ModelPieceUnit = new(@"(?<![\d.])(?<count>\d{1,9})\s*(?<unit>[A-Za-z][A-Za-z()]{1,20})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ConfirmedAirport = new(@"^\s*(?:是|对|确认|没错|就是)\s*(?<code>[A-Za-z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex BareAirportReply = new(@"^\s*(?<code>[A-Za-z]{3})\s*[。.!！]?[\s]*$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Affirmative = new(@"^\s*(?:是|对|确认|没错|正确)\s*(?:$|[，,。\s])", RegexOptions.Compiled);

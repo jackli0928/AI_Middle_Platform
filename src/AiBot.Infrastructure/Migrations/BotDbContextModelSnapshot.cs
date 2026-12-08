@@ -12,6 +12,33 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
     {
         modelBuilder.HasDefaultSchema("ai_bot").HasAnnotation("ProductVersion", "10.0.0").HasAnnotation("Relational:MaxIdentifierLength", 63);
         modelBuilder.HasAnnotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn);
+        modelBuilder.Entity("AiBot.Domain.AirlineSizeRule", b =>
+        {
+            b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+            b.Property<string>("AirlineCode").IsRequired().HasMaxLength(2).HasColumnType("character varying(2)");
+            b.Property<string>("AircraftType").IsRequired().HasMaxLength(40).HasColumnType("character varying(40)");
+            b.Property<string>("AircraftCategory").IsRequired().HasMaxLength(24).HasColumnType("character varying(24)");
+            b.Property<string>("Origin").IsRequired().HasMaxLength(3).HasColumnType("character varying(3)");
+            b.Property<string>("Destination").IsRequired().HasMaxLength(3).HasColumnType("character varying(3)");
+            b.Property<string>("FlightNumber").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+            b.Property<string>("Compartment").IsRequired().HasMaxLength(80).HasColumnType("character varying(80)");
+            b.Property<string>("LimitType").IsRequired().HasMaxLength(12).HasColumnType("character varying(12)");
+            b.Property<double?>("MaxLengthCm").HasColumnType("double precision");
+            b.Property<double?>("MaxWidthCm").HasColumnType("double precision");
+            b.Property<double?>("MaxHeightCm").HasColumnType("double precision");
+            b.Property<double?>("MaxPieceKg").HasColumnType("double precision");
+            b.Property<bool>("RotationAllowed").HasColumnType("boolean");
+            b.Property<string>("SourceUrl").IsRequired().HasMaxLength(1024).HasColumnType("character varying(1024)");
+            b.Property<string>("SourceNote").IsRequired().HasMaxLength(2000).HasColumnType("character varying(2000)");
+            b.Property<DateOnly?>("ValidFrom").HasColumnType("date");
+            b.Property<DateOnly?>("ValidTo").HasColumnType("date");
+            b.Property<bool>("Verified").HasColumnType("boolean");
+            b.Property<bool>("Enabled").HasColumnType("boolean");
+            b.Property<DateTimeOffset>("UpdatedAt").HasColumnType("timestamp with time zone");
+            b.HasKey("Id");
+            b.HasIndex("AirlineCode", "FlightNumber", "AircraftType", "Origin", "Destination");
+            b.ToTable("airline_size_rules", "ai_bot");
+        });
         modelBuilder.Entity("AiBot.Domain.TrackingCommand", b =>
         {
             b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");

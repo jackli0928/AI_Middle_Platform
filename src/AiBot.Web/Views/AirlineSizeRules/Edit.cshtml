@@ -1,0 +1,66 @@
+@model AiBot.Web.Controllers.AirlineSizeRuleInput
+@{
+    ViewData["Title"] = Model.Id is null ? "新增航司超限规则" : "编辑航司超限规则";
+    ViewData["Module"] = "系统配置";
+}
+
+<div class="page-heading">
+    <div><div class="eyebrow">CARGO LOADABILITY</div><h1>@ViewData["Title"]<span class="heading-dot">.</span></h1><p>先选择窄体、宽体或货机，再填写机型和尺寸资料。</p></div>
+    <a class="button secondary" asp-action="Index">返回列表</a>
+</div>
+
+<div class="rule-form-intro"><svg><use href="#i-info"/></svg><div><strong>先确认资料说的是什么</strong><p>舱门开口、ULD 尺寸、单件可装载上限应分开录入。仅凭舱门尺寸，不能判定货物一定可装或不可装。</p></div></div>
+
+<form asp-action="Edit" method="post" class="rule-editor" data-submit-lock>
+    <input asp-for="Id" type="hidden"/>
+    <div asp-validation-summary="All" class="validation-summary" role="alert"></div>
+
+    <section class="panel rule-form-section">
+        <div class="panel-heading"><div><span class="rule-step">01</span><h2>航司与机型类别</h2><p>先区分窄体客机、宽体客机与货机，再记录具体型号。</p></div></div>
+        <div class="rule-form-grid">
+            <div class="field"><label asp-for="AircraftCategory">机型类别 <b>*</b></label><select asp-for="AircraftCategory" required><option value="narrowbody_passenger">窄体客机腹舱</option><option value="widebody_passenger">宽体客机腹舱</option><option value="freighter">货机</option><option value="unspecified">资料未说明</option></select><span class="field-help">A321F、B777F 等全货机选“货机”。</span></div>
+            <div class="field"><label asp-for="AirlineCode">航司二字码 <b>*</b></label><input asp-for="AirlineCode" class="mono" placeholder="例如 EY" maxlength="2" required autocomplete="off"/><span class="field-help">填写 IATA 航司二字码。</span></div>
+            <div class="field"><label asp-for="AircraftType">具体机型</label><input asp-for="AircraftType" class="mono" placeholder="例如 B777F、A321、A350-1000" maxlength="40" autocomplete="off"/><span class="field-help">以来源资料中的机型为准；货机与同系列客机分开。</span></div>
+        </div>
+        <details class="rule-optional-details" open="@(Model.Compartment.Length > 0)"><summary>补充资料细节（可选）</summary><div class="field"><label asp-for="Compartment">来源资料中的装载位置</label><input asp-for="Compartment" placeholder="例如 前下舱、主舱" maxlength="80"/><span class="field-help">仅在资料明确区分不同位置时填写，列表按机型类别展示。</span></div></details>
+    </section>
+
+    <section class="panel rule-form-section">
+        <div class="panel-heading"><div><span class="rule-step">02</span><h2>航线和航班范围</h2><p>仅当来源明确限制到某个机场、流向或航班时填写。</p></div></div>
+        <div class="rule-form-grid">
+            <div class="field"><label asp-for="Origin">起运机场</label><input asp-for="Origin" class="mono" placeholder="例如 PVG" maxlength="3" autocomplete="off"/><span class="field-help">三字码；资料未限定时留空。</span></div>
+            <div class="field"><label asp-for="Destination">目的机场</label><input asp-for="Destination" class="mono" placeholder="例如 AUH" maxlength="3" autocomplete="off"/><span class="field-help">三字码；资料未限定时留空。</span></div>
+            <div class="field"><label asp-for="FlightNumber">航班号</label><input asp-for="FlightNumber" class="mono" placeholder="例如 EY401" maxlength="20" autocomplete="off"/><span class="field-help">填写时应与上方航司一致；未限定时留空。</span></div>
+        </div>
+        <p class="rule-form-footnote">留空表示原资料没有限定该维度，不表示所有流向或航班都已验证。</p>
+    </section>
+
+    <section class="panel rule-form-section">
+        <div class="panel-heading"><div><span class="rule-step">03</span><h2>限制口径和数值</h2><p>单位统一为 cm 和 kg；未知的值保持空白。</p></div></div>
+        <div class="rule-form-grid">
+            <div class="field rule-field-wide"><label asp-for="LimitType">资料类型 <b>*</b></label><select asp-for="LimitType" required><option value="door">舱门参考尺寸</option><option value="uld">ULD 参考尺寸</option><option value="loadable">航司确认的单件装载上限</option></select><span class="field-help">只有来源明确写的是单件可装载限制，才选择“单件装载上限”。</span></div>
+            <div class="field"><label asp-for="MaxWidthCm">最大宽度 cm</label><input asp-for="MaxWidthCm" type="number" min="0.001" max="100000" step="any" placeholder="例如 269"/></div>
+            <div class="field"><label asp-for="MaxHeightCm">最大高度 cm</label><input asp-for="MaxHeightCm" type="number" min="0.001" max="100000" step="any" placeholder="例如 170"/></div>
+            <div class="field"><label asp-for="MaxLengthCm">最大长度 cm</label><input asp-for="MaxLengthCm" type="number" min="0.001" max="100000" step="any" placeholder="来源未写可留空"/></div>
+            <div class="field"><label asp-for="MaxPieceKg">最大单件重量 kg</label><input asp-for="MaxPieceKg" type="number" min="0.001" max="100000" step="any" placeholder="来源未写可留空"/><span class="field-help">不要填整机载重或 ULD 最大总重。</span></div>
+        </div>
+        <label class="rule-check"><input asp-for="RotationAllowed"/><span><strong>允许旋转货件后比较尺寸</strong><small>仅在来源明确允许改变装载方向时勾选。</small></span></label>
+        <div class="rule-form-warning">宽、高、长互相影响的装载矩阵，不能拆成一条独立的最大长宽高规则；应保留原表并另行建模。</div>
+    </section>
+
+    <section class="panel rule-form-section">
+        <div class="panel-heading"><div><span class="rule-step">04</span><h2>来源、有效期和状态</h2><p>记录数值来自哪里，以及是否完成核对。</p></div></div>
+        <div class="rule-form-grid">
+            <div class="field rule-field-wide"><label asp-for="SourceUrl">官方来源链接</label><input asp-for="SourceUrl" type="url" placeholder="https://..." maxlength="1024"/><span class="field-help">优先使用航司货运官网、机队手册或正式回复。</span></div>
+            <div class="field"><label asp-for="ValidFrom">生效日期</label><input asp-for="ValidFrom" type="date"/><span class="field-help">来源未注明可留空。</span></div>
+            <div class="field"><label asp-for="ValidTo">失效日期</label><input asp-for="ValidTo" type="date"/><span class="field-help">过期规则请及时停用。</span></div>
+            <div class="field rule-field-full"><label asp-for="SourceNote">来源说明 / 人工核实记录</label><textarea asp-for="SourceNote" rows="4" maxlength="2000" placeholder="例如：官方 B777F 布局图，主舱门宽×高；仅作舱门参考，实际装载需确认。"></textarea><span class="field-help">可写明资料发布日期、页码、装载位置、ULD 条件或待核实事项。</span></div>
+        </div>
+        <div class="rule-check-grid">
+            <label class="rule-check"><input asp-for="Verified"/><span><strong>来源数值已核对</strong><small>已对照官方资料或航司确认记录；不等于可自动放行。</small></span></label>
+            <label class="rule-check"><input asp-for="Enabled"/><span><strong>在资料库中启用</strong><small>停用后保留记录，便于复核和修订。</small></span></label>
+        </div>
+    </section>
+
+    <div class="rule-form-actions"><a class="button secondary" asp-action="Index">取消</a><button class="button primary" type="submit">保存规则</button></div>
+</form>

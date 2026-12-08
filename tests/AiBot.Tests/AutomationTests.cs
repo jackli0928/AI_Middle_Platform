@@ -13,6 +13,17 @@ internal static class AutomationTests
 {
     public static async Task RunAsync(Action<bool, string> check)
     {
+        var sizeRule = new AirlineSizeRule();
+        sizeRule.Update("qr", "b777f", "", "", "", "主舱门", "door", null, 372, 315, null,
+            false, "https://www.qrcargo.com/s/network-and-fleet/fleet-cargo", "舱门参考", null, null, false, true);
+        check(sizeRule.AirlineCode == "QR" && sizeRule.AircraftType == "B777F"
+            && sizeRule.LimitType == "door" && !sizeRule.Verified && sizeRule.MaxHeightCm == 315,
+            "航司尺寸规则规范化范围与舱门参考资料");
+        var invalidSizeRule = false;
+        try { sizeRule.Update("QR", "B777F", "", "", "", "主舱门", "loadable", null, null, null, null,
+            false, "javascript:alert(1)", "", null, null, true, true); }
+        catch (ArgumentException) { invalidSizeRule = true; }
+        check(invalidSizeRule, "航司尺寸规则拒绝没有数值的装载上限");
         check(AirlineCodeResolver.ParsePositive("只看国航、南航") == "CA,CZ"
             && AirlineCodeResolver.ParsePositive("只看 QR/TK 报价") == "QR,TK"
             && AirlineCodeResolver.ParsePositive("不走国航，改走南航") == "CZ"
@@ -363,8 +374,17 @@ internal static class AutomationTests
         check(QuoteVolumeResolver.Resolve("目的地 LAX，2件80kg，2件60x40x50cm，1件70x50cm", 2, null).Volume is null,
             "尺寸清单存在不完整分组时不只按已识别分组报价");
         var conflicting = QuoteVolumeResolver.Resolve("目的地 LAX，2件80kg，每件尺寸60x40x50cm，总体积0.5方", 2, 0.5);
-        check(conflicting.Volume is null && conflicting.Clarification!.Contains("0.5") && conflicting.Clarification.Contains("0.24"),
-            "申报总体积与尺寸计算值冲突时要求确认");
+        check(conflicting.Volume == 0.5 && conflicting.Clarification is null,
+            "明确申报总体积与尺寸计算值不同时以申报值为准");
+        var declaredQuote = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "目的地 LAX，2件80kg，每件尺寸60x40x50cm，总体积0.5方", new Dictionary<string, object>());
+        check(declaredQuote.Ready && (double)declaredQuote.Calls[0]["volume"] == 0.5,
+            "总体积与尺寸计算值不同时直接按总体积进入报价");
+        var dimensionsFirst = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "目的地 LAX，2件80kg，每件尺寸60x40x50cm", new Dictionary<string, object>());
+        var declaredLater = QuoteDialogue.Apply(dimensionsFirst.State, "总体积按0.5方查价", new Dictionary<string, object>());
+        check(declaredLater.Ready && (double)declaredLater.Calls[0]["volume"] == 0.5,
+            "同票后续明确总体积时覆盖先前尺寸计算值并直接查价");
         check(QuoteVolumeResolver.Resolve("目的地 LAX，2件80kg，每件尺寸60x40x50cm，总体积0.24方", 2, 0.24).Volume == 0.24,
             "申报总体积与尺寸计算值一致时保留客户申报值");
         var shorthand = "2pallets/589.19kgs/120x100x106cm+120x100x102cm，货在东莞，可深圳/广州出，飞HYD，货好了";
@@ -450,6 +470,23 @@ internal static class AutomationTests
             && (string)sinStep.Calls[0]["destination"] == "SIN"
             && (double)sinStep.Calls[0]["gross_weight"] == 80,
             "体积重另列时仍识别唯一机场码和实际毛重");
+        var barePieceInquiry = "SIN 1 / 80KG / 0.08CBM / 船配件 / 68 x 43 x 28 cm";
+        var barePieceStep = QuoteDialogue.Apply(new QuoteDialogueState(), barePieceInquiry, new Dictionary<string, object>());
+        check(barePieceStep.Ready && (int)barePieceStep.Calls[0]["piece"] == 1
+            && (string)barePieceStep.Calls[0]["destination"] == "SIN"
+            && (int)QuoteInquiryParser.Parse("到JFK，件数：3，120KG，0.5CBM")["piece"] == 3
+            && !QuoteInquiryParser.Parse("到JFK，80KG，0.5CBM，68 x 43 x 28 cm").ContainsKey("piece"),
+            "件数单位省略时按件处理，尺寸数字不充当件数");
+        const string lowercaseAirportInquiry = "icn 105kg 0.28cbm 4桶";
+        var lowercaseAirportStep = QuoteDialogue.Apply(new QuoteDialogueState(), lowercaseAirportInquiry,
+            new Dictionary<string, object>());
+        check(QuoteIntent.IsStructuredCargo(lowercaseAirportInquiry)
+            && QuoteInquiryParser.IsCompleteInquiry(lowercaseAirportInquiry)
+            && lowercaseAirportStep.Ready
+            && (string)lowercaseAirportStep.Calls[0]["destination"] == "ICN"
+            && (int)lowercaseAirportStep.Calls[0]["piece"] == 4
+            && !QuoteInquiryParser.Parse("dhl 105kg 0.28cbm 4桶").ContainsKey("destination"),
+            "小写唯一机场码的货物询价直接进入报价，非机场缩写不误认");
         var jfkWithoutModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, new Dictionary<string, object>());
         var jfkPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"JFK\",\"evidence\":\"JFK\"}}}", jfkInquiry);
         var jfkWithModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, jfkPatch);

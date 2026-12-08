@@ -47,7 +47,7 @@ public static class QuoteIntent
         var fields = QuoteInquiryParser.Parse(content);
         return fields.ContainsKey("piece") && fields.ContainsKey("gross_weight")
             && fields.ContainsKey("volume") && (fields.ContainsKey("destination")
-                || Regex.IsMatch(content, @"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.CultureInvariant));
+                || Regex.IsMatch(content, @"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 
     private static bool HasCargoProfile(string content)

@@ -39,6 +39,26 @@ internal static class PostgresTests
         {
             await using var db = new BotDbContext(options); await db.Database.MigrateAsync();
             check((await db.Database.GetAppliedMigrationsAsync()).SequenceEqual(db.Database.GetMigrations()), "真实 PostgreSQL 空库完整应用全部迁移");
+            check(await db.AirlineSizeRules.CountAsync() == 35
+                && await db.AirlineSizeRules.CountAsync(x => x.Verified && x.LimitType == "door") == 30
+                && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "widebody_passenger") == 5
+                && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "narrowbody_passenger") == 6
+                && await db.AirlineSizeRules.AllAsync(x => x.LimitType == "door"),
+                "航司尺寸库按机型类别预置官方舱门参考资料，且不误标为单件装载上限");
+            var sizeRule = new AirlineSizeRule();
+            sizeRule.Update("KE", "B777F", "ICN", "FRA", "KE905", "主舱", "loadable",
+                300, 200, 160, 1000, false, "", "测试核实记录", null, null, true, true, "freighter");
+            db.AirlineSizeRules.Add(sizeRule); await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            var savedRule = await db.AirlineSizeRules.SingleAsync(x => x.Id == sizeRule.Id);
+            savedRule.Update("KE", "B777F", "ICN", "FRA", "KE905", "主舱", "loadable",
+                300, 200, 155, 1000, false, "", "测试更新记录", null, null, true, true, "freighter");
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            check((await db.AirlineSizeRules.SingleAsync(x => x.Id == sizeRule.Id)).MaxHeightCm == 155
+                && (await db.AirlineSizeRules.SingleAsync(x => x.Id == sizeRule.Id)).AircraftCategory == "freighter",
+                "航司尺寸规则可新增并修改组合维度及限制值");
+            db.AirlineSizeRules.Remove(await db.AirlineSizeRules.SingleAsync(x => x.Id == sizeRule.Id));
+            await db.SaveChangesAsync();
+            check(!await db.AirlineSizeRules.AnyAsync(x => x.Id == sizeRule.Id), "航司尺寸规则可删除");
             await MailSortingTests.RunPostgresAsync(db, options, check);
             var autoRobot = Robot.Create("自动回复持久化验证", "auto-test", "protected-test", "", false);
             autoRobot.ConfigureAutoReply(false, "ai", false, "测试提示", [Guid.NewGuid(), Guid.NewGuid()]);
