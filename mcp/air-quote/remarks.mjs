@@ -9,6 +9,7 @@ const positive = /(?:能|可|允许|接受|承接|承运|可收|可接)(?:\s*\S{
 const restricted = /仅|只(?:接|收|限)|限(?:接|收|于)|only/iu;
 const internal = /^(?:cargo_type|货型|适用货型)\s*[:：=]/iu;
 const priced = /^(?:价格|运价|费用|单价).{0,12}(?:已含|已加|已减|已计入|后端处理)/u;
+const volumeShare = /^(\d+(?:\.\d+)?)\s*(?:方|m³|CBM)\s*(?:以内|以下|内)\s*(\d{1,3})\s*分泡$/iu;
 
 export function customerCargoRequirement(content) {
   let text = typeof content === 'string' ? content : '';
@@ -25,11 +26,28 @@ export function customerCargoRequirement(content) {
 
 export function interpretRemarks(value) {
   const text = typeof value === 'string' ? value : '';
-  const parts = text.split(/[；;\r\n]+/u).map(x => x.trim()).filter(Boolean).slice(0, 24);
+  const parts = text.split(/[；;\r\n]+/u).flatMap(x =>
+    /(?:可收|能收|不收|不接).+\/(?:不收|不接|可收|能收)/u.test(x) ? x.split('/') : [x])
+    .map(x => x.trim()).filter(Boolean).slice(0, 24);
   const display = [];
   const restrictions = [];
   for (const part of parts) {
     if (internal.test(part) || priced.test(part)) continue;
+    const share = volumeShare.exec(part);
+    if (share) {
+      const summary = `${share[1]}方以内，${share[2]}分泡`;
+      if (!display.includes(summary)) display.push(summary);
+      continue;
+    }
+    if (/^(?:可收|能收|可接|能接)带电普货$/u.test(part)) {
+      if (!display.includes('可收带电普货')) display.push('可收带电普货');
+      continue;
+    }
+    if (/^(?:不收|不接|不可收|不能收)温控(?:货)?$/u.test(part)) {
+      restrictions.push({ rejectTemperature: true, evidence: part });
+      if (!display.includes('不收温控货')) display.push('不收温控货');
+      continue;
+    }
     const isLithium = lithium.test(part);
     const isSectionTwo = sectionTwo.test(part);
     const isClassNine = classNine.test(part) && /危险品|dangerous|dg/iu.test(part);

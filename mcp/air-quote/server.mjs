@@ -322,15 +322,18 @@ function renderResult(body, rawQuotes, expiry, requestParameters) {
     ? { lithiumSectionTwo: true, pi: body.cargo_filter.pi ? [body.cargo_filter.pi] : [],
       dangerousClassNine: false, active: true }
     : customerCargoRequirement(body.all_content);
-  const applicable = requirement.active ? filtered.quotes.filter(quote =>
-    remarkApplicability(requirement, interpretRemarks(quote?.fees_remarks)) === 'confirmed') : filtered.quotes;
+  const applicable = filtered.quotes.filter(quote => {
+    const parsed = interpretRemarks(quote?.fees_remarks);
+    if (body.cargo_type === '温控' && parsed.restrictions.some(rule => rule.rejectTemperature)) return false;
+    return !requirement.active || remarkApplicability(requirement, parsed) === 'confirmed';
+  });
   if (requirement.active && !applicable.length && requirement.lithiumSectionTwo && !requirement.pi.length
     && filtered.quotes.some(quote => interpretRemarks(quote?.fees_remarks).restrictions
       .some(rule => rule.isLithium && rule.isSectionTwo && rule.only && rule.pi.length)))
     return result({ status: 'needs_cargo_details', missingCargoFields: ['pi'],
       customerReply: '已查到运价，但备注限定了锂电包装指令。请提供本票已确认的 PI 编号（例如运输文件上的编号），以便判断适用价格；如无法确认，可回复“仅查基础运价”。',
       quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
-  if (requirement.active && !applicable.length)
+  if ((requirement.active || body.cargo_type === '温控') && !applicable.length)
     return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
       quotes: rawQuotes, ...extra });
   const customerReply = formatQuoteReply(body, applicable, expiry);
@@ -530,7 +533,7 @@ async function handle(line) {
       send(id, { result: {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions.at(-1),
         capabilities: { tools: {} },
-        serverInfo: { name: 'air-quote', version: '1.0.17' },
+        serverInfo: { name: 'air-quote', version: '1.0.18' },
       } });
       break;
     case 'ping':
