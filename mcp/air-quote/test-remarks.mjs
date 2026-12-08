@@ -42,6 +42,15 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', 
     volume: 2, all_content: 'PVG-DOH 2件500kg2方，第二部分锂电', snapshot_quotes: [quotes[1]],
     snapshot_expiry_date: '2026-12-11' },
 } }) + '\n');
+const limited = [{ ...quotes[0], fees_remarks: '仅限966、967、969、970第二部分锂电' }];
+for (const [id, cargoFilter, baseRateOnly] of [[4, { lithiumSection: 'II' }, false],
+  [5, { lithiumSection: 'II', pi: '966' }, false], [6, null, true]])
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: {
+    name: 'filter_air_quote_result', arguments: { destination: 'DOH', piece: 2, gross_weight: 500,
+      volume: 2, all_content: 'PVG-DOH 2件500kg2方，第二部分锂电', snapshot_quotes: limited,
+      snapshot_expiry_date: '2026-12-11', ...(cargoFilter ? { cargo_filter: cargoFilter } : {}),
+      ...(baseRateOnly ? { base_rate_only: true } : {}) },
+  } }) + '\n');
 child.stdin.end();
 await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 const responses = output.trim().split('\n').map(line => JSON.parse(line));
@@ -56,4 +65,8 @@ assert.match(data(2).customerReply, /备注：55分泡；可接第二部分锂�
 assert.match(data(2).customerReply, /仅接第二部分锂电（PI 966、967、969、970）（第 2 行）/);
 assert.equal(data(3).status, 'no_quotes');
 assert.match(data(3).customerReply, /没有可确认符合/);
+assert.equal(data(4).status, 'needs_cargo_details');
+assert.deepEqual(data(4).missingCargoFields, ['pi']);
+assert.equal(data(5).status, 'quoted');
+assert.equal(data(6).status, 'quoted');
 console.log('Remark display, applicability and final-price checks passed.');

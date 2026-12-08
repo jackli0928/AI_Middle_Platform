@@ -88,7 +88,8 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.ToTable("quote_drafts"); b.HasKey(x => x.Id);
             b.Property(x => x.ChatType).HasMaxLength(10); b.Property(x => x.ChatId).HasMaxLength(256);
             b.Property(x => x.SenderUserId).HasMaxLength(256); b.Property(x => x.Status).HasMaxLength(20);
-            b.Property(x => x.StateJson).HasColumnType("text"); b.Property(x => x.RuleVersion).HasMaxLength(40);
+            b.Property(x => x.StateJson).HasColumnType("text"); b.Property(x => x.PendingQuoteJson).HasColumnType("text");
+            b.Property(x => x.RuleVersion).HasMaxLength(40);
             b.HasIndex(x => new { x.RobotId, x.ChatType, x.ChatId, x.SenderUserId, x.Status });
         });
         model.Entity<BusinessResult>(b => {

@@ -9,7 +9,8 @@ public sealed class QuoteDraft
     public string SenderUserId { get; private set; } = "";
     public string Status { get; private set; } = "collecting";
     public string StateJson { get; private set; } = "{}";
-    public string RuleVersion { get; private set; } = "air-quote-1.0.9";
+    public string PendingQuoteJson { get; private set; } = "";
+    public string RuleVersion { get; private set; } = "air-quote-1.0.10";
     public DateTimeOffset UpdatedAt { get; private set; } = DateTimeOffset.UtcNow;
 
     private QuoteDraft() { }
@@ -33,6 +34,7 @@ public sealed class QuoteDraft
     {
         if (Status != "processing") throw new InvalidOperationException("询价尚未进入查价阶段。");
         Status = "quoted";
+        PendingQuoteJson = "";
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 
@@ -40,6 +42,15 @@ public sealed class QuoteDraft
     {
         if (Status != "collecting") throw new InvalidOperationException("询价状态无效。");
         Status = "processing";
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void RequireCargoDetails(string snapshotJson)
+    {
+        if (Status != "processing" || snapshotJson.Length > 131072)
+            throw new InvalidOperationException("待补货物条件的报价快照无效。");
+        PendingQuoteJson = snapshotJson;
+        Status = "collecting";
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 

@@ -146,6 +146,7 @@ public sealed class BotDbContextModelSnapshot : ModelSnapshot
             b.Property<string>("SenderUserId").IsRequired().HasMaxLength(256).HasColumnType("character varying(256)");
             b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
             b.Property<string>("StateJson").IsRequired().HasColumnType("text");
+            b.Property<string>("PendingQuoteJson").IsRequired().HasColumnType("text");
             b.Property<string>("RuleVersion").IsRequired().HasMaxLength(40).HasColumnType("character varying(40)");
             b.Property<DateTimeOffset>("UpdatedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.HasIndex("RobotId", "ChatType", "ChatId", "SenderUserId", "Status"); b.ToTable("quote_drafts", "ai_bot");

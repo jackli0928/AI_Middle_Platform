@@ -490,12 +490,12 @@ internal static class AutomationTests
         var jfkWithoutModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, new Dictionary<string, object>());
         var jfkPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"JFK\",\"evidence\":\"JFK\"}}}", jfkInquiry);
         var jfkWithModel = QuoteDialogue.Apply(new QuoteDialogueState(), jfkInquiry, jfkPatch);
-        check(!jfkWithoutModel.Ready && jfkWithoutModel.Question!.Contains("锂电细类")
+        check(!jfkWithoutModel.Ready && jfkWithoutModel.Question!.Contains("Section")
             && QuoteInquiryParser.IsCompleteInquiry(jfkInquiry)
             && !jfkWithModel.Ready && jfkWithModel.Question!.Contains("仅查基础运价")
             && (string)jfkWithModel.State.Fields["destination"] == "JFK"
             && jfkWithModel.State.CargoConditions.Any(x => x.Key == "lithium" && x.Evidence == "锂电池"),
-            "完整询价保留机场与货物字段，锂电细类无法筛选时先明确基础运价边界");
+            "完整询价保留机场与货物字段，笼统锂电先确认运输分类");
         var jfkApproved = QuoteDialogue.Apply(jfkWithModel.State, "仅查基础运价", new Dictionary<string, object>());
         check(jfkApproved.Ready && (string)jfkApproved.Calls[0]["destination"] == "JFK"
             && (int)jfkApproved.Calls[0]["piece"] == 4
@@ -507,6 +507,27 @@ internal static class AutomationTests
         check(sectionTwo.Ready && sectionTwo.Calls[0]["cargo_type"].Equals("带电")
             && sectionTwo.Calls[0]["all_content"].Equals("DOH 2件/500kg/2cbm，第二部分锂电"),
             "明确第二部分锂电可查询并交由 MCP 按逐条备注确认适用性");
+        var sectionTwoPi = QuoteDialogue.Apply(sectionTwo.State, "966", new Dictionary<string, object>());
+        check(sectionTwoPi.Ready && sectionTwoPi.State.LithiumPi == "966",
+            "客户按追问只回复 PI 数字时可继续本票筛选");
+        var lithiumQuestion = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "DOH 2件/500kg/2cbm，货物锂电", new Dictionary<string, object>());
+        check(!lithiumQuestion.Ready && lithiumQuestion.Question!.Contains("PI")
+            && lithiumQuestion.Question.Contains("Section"),
+            "笼统锂电先询问已确认的运输分类而非假定适用价格");
+        var lithiumDetails = QuoteDialogue.Apply(lithiumQuestion.State,
+            "Section II，PI966", new Dictionary<string, object>());
+        check(lithiumDetails.Ready && lithiumDetails.Calls[0].ContainsKey("cargo_filter"),
+            "同票补充的锂电细类进入本地备注筛选");
+        var pendingDraft = new QuoteDraft(Guid.NewGuid(), "single", "", "cargo-user");
+        pendingDraft.Save("{}");
+        pendingDraft.BeginQuote();
+        pendingDraft.RequireCargoDetails("[]");
+        pendingDraft.Save("{\"LithiumPi\":\"966\"}");
+        pendingDraft.BeginQuote();
+        pendingDraft.Complete();
+        check(pendingDraft.Status == "quoted" && pendingDraft.PendingQuoteJson.Length == 0,
+            "货物条件待补时草稿可继续，完成报价后清理临时报价快照");
         var batteryOnly = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，货物带电", new Dictionary<string, object>());
         check(batteryOnly.Ready && batteryOnly.Calls[0]["cargo_type"].Equals("带电")
             && QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，普货", new Dictionary<string, object>()).Ready,

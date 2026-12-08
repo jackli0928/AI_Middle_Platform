@@ -16,6 +16,8 @@ public sealed class QuoteDialogueState
     public Guid? PreviousQuoteId { get; set; }
     public string TicketRelation { get; set; } = "";
     public List<QuoteCargoCondition> CargoConditions { get; set; } = [];
+    public string LithiumSection { get; set; } = "";
+    public string LithiumPi { get; set; } = "";
     public bool BaseRateApproved { get; set; }
     public bool AwaitingImageConfirmation { get; set; }
     public TransitFilterState Transit { get; set; } = new();
@@ -129,7 +131,22 @@ public static class QuoteDialogue
         if (conditionUpdates.Count > 0) state.BaseRateApproved = false;
         if (QuoteCargoConditions.IsBaseRateApproval(message)) state.BaseRateApproved = true;
         QuoteCargoConditions.Apply(state.CargoConditions, conditionUpdates);
+        if (Regex.IsMatch(message, @"(?:第二部分|第\s*二\s*部分|section\s*ii)", RegexOptions.IgnoreCase))
+            state.LithiumSection = "II";
+        else if (Regex.IsMatch(message, @"(?:第一部分|第\s*一\s*部分|section\s*i(?!i))", RegexOptions.IgnoreCase))
+            state.LithiumSection = "I";
+        var piCodes = Regex.Matches(message, @"(?i)(?:\bPI\s*|包装(?:说明|指令)\s*)(9\d{2})(?!\d)")
+            .Select(x => x.Groups[1].Value).Distinct(StringComparer.Ordinal).ToArray();
+        if (piCodes.Length == 0 && state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present")
+            && Regex.Match(message.Trim(), @"^(?:PI\s*)?(9\d{2})[。.!！]?\s*$", RegexOptions.IgnoreCase) is { Success: true } barePi)
+            piCodes = [barePi.Groups[1].Value];
+        if (piCodes.Length == 1) state.LithiumPi = piCodes[0];
+        else if (piCodes.Length > 1) state.LithiumPi = "";
+        if (Regex.IsMatch(message, @"更正为无电池|不含锂电|无锂电|非锂电|不带锂电"))
+        { state.LithiumSection = ""; state.LithiumPi = ""; }
         if (message.Contains("货型不确定", StringComparison.Ordinal)) state.CargoConditions.Clear();
+        if (!state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"))
+        { state.LithiumSection = ""; state.LithiumPi = ""; }
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
         if (AirlineCodeResolver.ParsePositive(message) is { } airlineCodes) patch["company_code"] = airlineCodes;
@@ -252,6 +269,15 @@ public static class QuoteDialogue
             return new(state, "请确认本票货物条件：" + string.Join("、", unclearConditions)
                 + "。直接回复实际情况即可；确认前不会查询运价。", []);
 
+        if (state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present")
+            && state.LithiumSection.Length == 0 && !state.BaseRateApproved)
+            return new(state, "本票提到锂电。请提供已确认的锂电运输分类（Section）及适用的 PI 包装指令编号；如暂时无法确认，可回复“仅查基础运价”，实际承运和适用价格仍需人工确认。", []);
+        if (piCodes.Length > 1 && !state.BaseRateApproved)
+            return new(state, "本票出现多个 PI 编号，请确认当前这票货物适用的单一编号；若为混装，请分别提供各组货物资料。", []);
+        if (state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present")
+            && state.LithiumSection == "I" && !state.BaseRateApproved)
+            return new(state, "已记录本票为第一部分锂电。当前报价备注筛选不能确认该分类的适用价格；如只需基础参考运价，请回复“仅查基础运价”，实际承运需与航线确认。", []);
+
         var unrepresentable = QuoteCargoConditions.UnrepresentableForQuote(state.CargoConditions, state.CustomerMessages);
         if (unrepresentable.Length > 0 && !state.BaseRateApproved)
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
@@ -274,6 +300,10 @@ public static class QuoteDialogue
                 : name is "gross_weight" or "volume" ? double.Parse(value, CultureInfo.InvariantCulture) : value;
         }
         args["all_content"] = string.Join("\n", state.CustomerMessages);
+        if (state.BaseRateApproved) args["base_rate_only"] = true;
+        if (state.LithiumSection.Length > 0 && !state.BaseRateApproved)
+            args["cargo_filter"] = new { lithiumSection = state.LithiumSection,
+                pi = state.LithiumPi.Length > 0 ? state.LithiumPi : null };
         if (state.Transit.Active)
             args["transit_filter"] = new { include = state.Transit.Include,
                 exclude = state.Transit.Exclude, includeMode = state.Transit.IncludeMode };

@@ -22,6 +22,42 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
     private static bool CanSkipModel(string content) => SimpleInquiry.IsMatch(content)
         && QuoteDialogue.Apply(new QuoteDialogueState(), content, new Dictionary<string, object>()).Ready;
 
+    private static bool SnapshotCurrent(JsonElement response)
+    {
+        if (!response.TryGetProperty("defaultExpiryDate", out var fallback)
+            || fallback.ValueKind != JsonValueKind.String
+            || !DateOnly.TryParseExact(fallback.GetString(), "yyyy-MM-dd", out var defaultDate)
+            || !response.TryGetProperty("quotes", out var quotes) || quotes.ValueKind != JsonValueKind.Array)
+            return false;
+        var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).Date);
+        if (defaultDate < today) return false;
+        foreach (var quote in quotes.EnumerateArray())
+        {
+            if (quote.ValueKind != JsonValueKind.Object) return false;
+            foreach (var field in new[] { "expiry_date", "expire_time", "expiry_time" })
+            {
+                if (!quote.TryGetProperty(field, out var value) || value.ValueKind != JsonValueKind.String) continue;
+                var text = value.GetString()!;
+                if (text.Length >= 10 && DateOnly.TryParseExact(text[..10], "yyyy-MM-dd", out var date)
+                    && date < today) return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool SameQuoteInputs(JsonElement previous, IReadOnlyDictionary<string, object> current)
+    {
+        if (previous.ValueKind != JsonValueKind.Object) return false;
+        foreach (var field in new[] { "origin", "destination", "piece", "gross_weight", "volume",
+            "cargo_type", "company_code", "server_type", "packing", "customs", "delivery_time" })
+        {
+            var hadValue = previous.TryGetProperty(field, out var oldValue);
+            var hasValue = current.TryGetValue(field, out var newValue);
+            if (hadValue != hasValue || hadValue && oldValue.ToString() != newValue?.ToString()) return false;
+        }
+        return true;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var maxConcurrent = Math.Clamp(configuration?.GetValue<int?>("QuoteWorker:MaxConcurrentQuotes") ?? 4, 1, 32);
@@ -367,10 +403,35 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 await ReportProgressAsync(robot, message, "询价条件已识别，正在查询运价…", ct);
                 var results = new List<string>();
                 var completedRoutes = 0;
+                var pendingCargoDetails = false;
+                var routeIndex = 0;
                 foreach (var call in step.Calls)
                 {
-                    using var arguments = JsonSerializer.SerializeToDocument(call);
-                    var requestLog = new ApiRequestLog(message.Id, "quote", "get_air_quote", JsonSerializer.Serialize(call));
+                    var localCall = new Dictionary<string, object>(call, StringComparer.Ordinal);
+                    var useSnapshot = false;
+                    if (draft!.PendingQuoteJson.Length > 0)
+                    {
+                        using var pending = JsonDocument.Parse(draft.PendingQuoteJson);
+                        if (pending.RootElement.ValueKind == JsonValueKind.Array
+                            && pending.RootElement.GetArrayLength() == step.Calls.Count
+                            && pending.RootElement[routeIndex].TryGetProperty("request", out var previousRequest)
+                            && SameQuoteInputs(previousRequest, call)
+                            && pending.RootElement[routeIndex].TryGetProperty("response", out var previousResponse)
+                            && previousResponse.TryGetProperty("quotes", out var previousQuotes)
+                            && previousQuotes.ValueKind == JsonValueKind.Array
+                            && SnapshotCurrent(previousResponse))
+                        {
+                            localCall["snapshot_quotes"] = previousQuotes.Clone();
+                            if (previousResponse.TryGetProperty("defaultExpiryDate", out var previousExpiry)
+                                && previousExpiry.ValueKind == JsonValueKind.String)
+                                localCall["snapshot_expiry_date"] = previousExpiry.GetString()!;
+                            useSnapshot = true;
+                        }
+                    }
+                    routeIndex++;
+                    using var arguments = JsonSerializer.SerializeToDocument(localCall);
+                    var requestLog = new ApiRequestLog(message.Id, "quote",
+                        useSnapshot ? "filter_air_quote_result" : "get_air_quote", JsonSerializer.Serialize(call));
                     db.ApiRequests.Add(requestLog);
                     await db.SaveChangesAsync(ct);
                     try
@@ -386,7 +447,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                                     .Where(x => x.Name != "requestParameters")
                                     .ToDictionary(x => x.Name, x => x.Value.Clone());
                                 rawQuoteResults.Add(JsonSerializer.SerializeToElement(new { request = call, response }));
-                            }));
+                            }, toolOverride: useSnapshot ? "filter_air_quote_result" : null));
                         requestLog.Complete("succeeded");
                         completedRoutes++;
                         if (diagnostic is not null)
@@ -394,6 +455,12 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                             var requested = call.TryGetValue("origin", out var origin) ? origin.ToString() : "未指定";
                             extractionNotes.Add($"MCP 状态：{diagnostic.Status}；请求起运地：{requested}；原始报价：{diagnostic.RawQuotes}；返回起运地：{diagnostic.ReturnedOrigins}；展示起运地：{diagnostic.DisplayedOrigins}");
                         }
+                    }
+                    catch (QuoteMcpCargoDetailsException ex)
+                    {
+                        requestLog.Complete("succeeded");
+                        pendingCargoDetails = true;
+                        results.Add(ex.Question);
                     }
                     catch (QuoteMcpInputException ex)
                     {
@@ -412,6 +479,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 }
                 var limitedConditions = QuoteCargoConditions.UnrepresentableForQuote(
                     step.State.CargoConditions, step.State.CustomerMessages);
+                if (step.State.BaseRateApproved
+                    && step.State.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"))
+                    limitedConditions = limitedConditions.Append("锂电细类").Distinct(StringComparer.Ordinal).ToArray();
                 if (completedRoutes > 0 && limitedConditions.Length > 0)
                     results[^1] += "\n\n提示：本次仅查询基础参考运价；" + string.Join("、", limitedConditions)
                         + "未被报价接口单独筛选，实际承运和适用价格需人工确认。";
@@ -420,8 +490,13 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 businessReply = string.Join("\n\n", results);
                 answer = extraAnswers[0];
                 extraAnswers.RemoveAt(0);
-                priceResolved = completedRoutes > 0;
-                if (priceResolved) draft!.Complete();
+                priceResolved = completedRoutes > 0 && !pendingCargoDetails;
+                if (pendingCargoDetails)
+                {
+                    var snapshot = JsonSerializer.Serialize(rawQuoteResults);
+                    draft!.RequireCargoDetails(snapshot.Length <= 131072 ? snapshot : "");
+                }
+                else if (priceResolved) draft!.Complete();
                 else draft!.Fail();
             }
             quoteCompleted();
@@ -532,6 +607,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
         if (TrackingIntent.IsInformationQuestion(message.Content)) return "chat";
         if (hasOpenQuote && !TrackingIntent.IsExecutionRequest(message.Content)
             && (ConversationRoute.IsQuoteFollowup(message.Content)
+            || JsonSerializer.Deserialize<QuoteDialogueState>(openDraft!.StateJson)?.CargoConditions
+                .Any(x => x.Key == "lithium" && x.Status == "present") == true
+                && Regex.IsMatch(message.Content, @"(?i)\bPI\s*9\d{2}\b|^\s*9\d{2}\s*$|section\s*i{1,2}|第[一二]部分")
             || QuoteCargoConditions.IsBaseRateApproval(message.Content)
             || QuoteCargoConditions.Scan(message.Content).Count > 0
             || JsonSerializer.Deserialize<QuoteDialogueState>(openDraft!.StateJson)?.CargoConditions

@@ -29,6 +29,9 @@ const properties = {
   gross_weight: { type: 'number', exclusiveMinimum: 0, description: '总毛重 kg' },
   volume: { type: 'number', exclusiveMinimum: 0, description: '总体积 m³。可使用客户明确提供的总量，或按尺寸和各组件数计算。尺寸未注明单位时按厘米换算；尺寸或件数不足时先补齐。' },
   cargo_type: { enum: ['普货', '带电', '温控', '电商', '冷藏', '危险品'], description: '已确认的货物类别，包装或品名不能单独确定货型' },
+  cargo_filter: { type: 'object', description: '仅用于本地逐条备注筛选，不发送到上游 API。lithiumSection 为已确认的锂电 Section，pi 为已确认的包装指令编号。',
+    properties: { lithiumSection: { enum: ['II'] }, pi: { type: 'string' } }, additionalProperties: false },
+  base_rate_only: { type: 'boolean', description: '客户明确同意仅查基础参考运价时使用；不按承运备注确认适用性，不发送到上游 API。' },
   company_code: { type: 'string', description: '可选。客户明确指定的航司 IATA 二字码，多个用英文逗号连接，如 QR,TK；中文航司名先转换为确认的代码。不得从报价返回或上一票推断。' },
   server_type: { enum: ['转飞', '直飞'], description: '客户明确要求的转飞或直飞' },
   transit_filter: { type: 'object', description: '可选，仅在 MCP 本地筛选 API 已返回的航程。include 为必须经过的中转机场，exclude 为不得经过的中转机场；includeMode 为 any（任选其一）或 all（全部经过）。机场使用三字码，不发送给上游 API。',
@@ -152,8 +155,18 @@ function validate(args) {
     if (schema.type === 'number' && (!Number.isFinite(value) || value <= 0)) {
       throw new Error(`${field} 需要为有效正数。`);
     }
+    if (schema.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${field} 需要布尔值。`);
     if (field === 'transit_filter') {
       body[field] = validateTransitFilter(value);
+      continue;
+    }
+    if (field === 'cargo_filter') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some(key => !['lithiumSection', 'pi'].includes(key))
+        || value.lithiumSection !== 'II'
+        || value.pi != null && (typeof value.pi !== 'string' || !/^9\d{2}$/.test(value.pi)))
+        throw new Error('锂电细类筛选条件无效。');
+      body[field] = { lithiumSection: 'II', pi: value.pi ?? null };
       continue;
     }
     body[field] = typeof value === 'string' && field !== 'all_content' ? value.trim() : value;
@@ -304,9 +317,19 @@ function renderResult(body, rawQuotes, expiry, requestParameters) {
   if (body.transit_filter && filtered.quotes.length === 0)
     return result({ status: 'no_quotes', customerReply: noTransitMatchReply(body.transit_filter),
       quotes: rawQuotes, localFilter: filtered.stats, ...extra });
-  const requirement = customerCargoRequirement(body.all_content);
+  const requirement = body.base_rate_only ? { lithiumSectionTwo: false, pi: [], dangerousClassNine: false, active: false }
+    : body.cargo_filter
+    ? { lithiumSectionTwo: true, pi: body.cargo_filter.pi ? [body.cargo_filter.pi] : [],
+      dangerousClassNine: false, active: true }
+    : customerCargoRequirement(body.all_content);
   const applicable = requirement.active ? filtered.quotes.filter(quote =>
     remarkApplicability(requirement, interpretRemarks(quote?.fees_remarks)) === 'confirmed') : filtered.quotes;
+  if (requirement.active && !applicable.length && requirement.lithiumSectionTwo && !requirement.pi.length
+    && filtered.quotes.some(quote => interpretRemarks(quote?.fees_remarks).restrictions
+      .some(rule => rule.isLithium && rule.isSectionTwo && rule.only && rule.pi.length)))
+    return result({ status: 'needs_cargo_details', missingCargoFields: ['pi'],
+      customerReply: '已查到运价，但备注限定了锂电包装指令。请提供本票已确认的 PI 编号（例如运输文件上的编号），以便判断适用价格；如无法确认，可回复“仅查基础运价”。',
+      quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
   if (requirement.active && !applicable.length)
     return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
       quotes: rawQuotes, ...extra });

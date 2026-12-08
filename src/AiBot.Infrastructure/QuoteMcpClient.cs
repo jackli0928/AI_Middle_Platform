@@ -14,6 +14,11 @@ public sealed class QuoteMcpInputException(IReadOnlyList<string> missingFields) 
     public IReadOnlyList<string> MissingFields { get; } = missingFields;
 }
 
+public sealed class QuoteMcpCargoDetailsException(string question) : Exception(question)
+{
+    public string Question { get; } = question;
+}
+
 public sealed class QuoteMcpUpstreamException(string status, bool transient) : Exception("报价 MCP 上游接口不可用。")
 {
     public string Status { get; } = status;
@@ -109,6 +114,10 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
         using var result = await CallAsync("tools/call", new { name = tool, arguments });
         var payload = result.RootElement.GetProperty("result");
         ThrowIfToolError(payload);
+        if (payload.TryGetProperty("structuredContent", out var cargoDetails) && cargoDetails.ValueKind == JsonValueKind.Object
+            && cargoDetails.TryGetProperty("status", out var cargoStatus) && cargoStatus.GetString() == "needs_cargo_details")
+        { diagnostics?.Invoke(QuoteMcpDiagnostics.From(cargoDetails)); Capture(cargoDetails, resultCapture);
+            throw new QuoteMcpCargoDetailsException(ValidateReply(cargoDetails.GetProperty("customerReply").GetString())); }
         if (payload.TryGetProperty("structuredContent", out var noQuote) && noQuote.ValueKind == JsonValueKind.Object
             && noQuote.TryGetProperty("status", out var emptyStatus) && emptyStatus.GetString() == "no_quotes")
         { diagnostics?.Invoke(QuoteMcpDiagnostics.From(noQuote)); Capture(noQuote, resultCapture);
@@ -127,6 +136,10 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             if (raw is not null)
             {
                 using var parsed = JsonDocument.Parse(raw);
+                if (parsed.RootElement.TryGetProperty("status", out var textCargoStatus)
+                    && textCargoStatus.GetString() == "needs_cargo_details")
+                { diagnostics?.Invoke(QuoteMcpDiagnostics.From(parsed.RootElement)); Capture(parsed.RootElement, resultCapture);
+                    throw new QuoteMcpCargoDetailsException(ValidateReply(parsed.RootElement.GetProperty("customerReply").GetString())); }
                 if (parsed.RootElement.TryGetProperty("status", out var quotedStatus) && quotedStatus.GetString() == "quoted"
                     && parsed.RootElement.TryGetProperty("customerReply", out var text) && text.ValueKind == JsonValueKind.String)
                 { diagnostics?.Invoke(QuoteMcpDiagnostics.From(parsed.RootElement)); Capture(parsed.RootElement, resultCapture);
@@ -188,6 +201,8 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             var data = quote.RootElement;
             diagnostics?.Invoke(QuoteMcpDiagnostics.From(data));
             Capture(data, resultCapture);
+            if (data.GetProperty("status").GetString() == "needs_cargo_details")
+                throw new QuoteMcpCargoDetailsException(ValidateReply(data.GetProperty("customerReply").GetString()));
             if (data.GetProperty("status").GetString() == "no_quotes") return NoQuoteReply(data);
             if (data.GetProperty("status").GetString() != "quoted") throw new InvalidOperationException("报价 MCP 未返回有效报价。");
             return ValidateReply(data.GetProperty("customerReply").GetString());
