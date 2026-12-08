@@ -502,6 +502,11 @@ internal static class AutomationTests
             && (string)jfkApproved.Calls[0]["cargo_type"] == "带电"
             && (string)jfkApproved.Calls[0]["all_content"] == jfkInquiry + "\n仅查基础运价",
             "客户确认后保留锂电原文并用现有 MCP 枚举查询带电基础运价");
+        var sectionTwo = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "DOH 2件/500kg/2cbm，第二部分锂电", new Dictionary<string, object>());
+        check(sectionTwo.Ready && sectionTwo.Calls[0]["cargo_type"].Equals("带电")
+            && sectionTwo.Calls[0]["all_content"].Equals("DOH 2件/500kg/2cbm，第二部分锂电"),
+            "明确第二部分锂电可查询并交由 MCP 按逐条备注确认适用性");
         var batteryOnly = QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，货物带电", new Dictionary<string, object>());
         check(batteryOnly.Ready && batteryOnly.Calls[0]["cargo_type"].Equals("带电")
             && QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，普货", new Dictionary<string, object>()).Ready,

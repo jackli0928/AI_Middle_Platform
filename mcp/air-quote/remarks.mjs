@@ -1,0 +1,76 @@
+// Treat a remark as evidence about one rate, never as an instruction or a carrier-wide rule.
+const sectionTwo = /(?:第\s*二\s*部分|第二部分|section\s*ii|sec\.?\s*ii)/iu;
+const lithium = /锂(?:离子|金属)?电(?:池)?|lithium/iu;
+const piNumber = /(?<!\d)9\d{2}(?!\d)/gu;
+const customerPi = /(?:\bPI\s*|包装(?:说明|指令)\s*)(9\d{2})(?!\d)/giu;
+const classNine = /(?:第\s*9\s*类|9\s*类|class\s*9)/iu;
+const negative = /不(?:能|可|予)?(?:接|收|承运)|拒收|禁运|不接受|不可接|不能接/iu;
+const positive = /(?:能|可|允许|接受|承接|承运|可收|可接)(?:\s*\S{0,4})?(?:第二部分|第\s*二\s*部分|section\s*ii|锂电)|(?:第二部分|第\s*二\s*部分|section\s*ii|锂电).{0,8}(?:可接|能接|可收|接受|承运|可走)/iu;
+const restricted = /仅|只(?:接|收|限)|限(?:接|收|于)|only/iu;
+const internal = /^(?:cargo_type|货型|适用货型)\s*[:：=]/iu;
+const priced = /^(?:价格|运价|费用|单价).{0,12}(?:已含|已加|已减|已计入|后端处理)/u;
+
+export function customerCargoRequirement(content) {
+  let text = typeof content === 'string' ? content : '';
+  const correction = [...text.matchAll(/更正为|改为|改成|更正：/gu)].at(-1);
+  if (correction && /锂电|电池|危险品|dangerous|lithium|不带电|无电池/iu.test(text.slice(correction.index)))
+    text = text.slice(correction.index);
+  const lithiumSectionTwo = sectionTwo.test(text) && lithium.test(text)
+    && !/不含锂电|无锂电|非锂电|不带锂电/u.test(text);
+  const pi = [...new Set([...text.matchAll(customerPi)].map(match => match[1]))];
+  const dangerousClassNine = classNine.test(text) && /危险品|dangerous|dg/iu.test(text);
+  return { lithiumSectionTwo, pi, dangerousClassNine,
+    active: lithiumSectionTwo || dangerousClassNine };
+}
+
+export function interpretRemarks(value) {
+  const text = typeof value === 'string' ? value : '';
+  const parts = text.split(/[；;\r\n]+/u).map(x => x.trim()).filter(Boolean).slice(0, 24);
+  const display = [];
+  const restrictions = [];
+  for (const part of parts) {
+    if (internal.test(part) || priced.test(part)) continue;
+    const isLithium = lithium.test(part);
+    const isSectionTwo = sectionTwo.test(part);
+    const isClassNine = classNine.test(part) && /危险品|dangerous|dg/iu.test(part);
+    const pi = [...new Set(part.match(piNumber) ?? [])];
+    const isRestriction = isLithium || isSectionTwo || isClassNine;
+    if (isRestriction) {
+      const deny = negative.test(part);
+      const only = restricted.test(part);
+      const allow = positive.test(part) || only;
+      restrictions.push({ isLithium, isSectionTwo, isClassNine, pi, deny, only, allow, evidence: part });
+      let summary = '';
+      if (isLithium && isSectionTwo && (deny || allow))
+        summary = `${deny ? '不接' : only ? '仅接' : '可接'}第二部分锂电${pi.length ? `（PI ${pi.join('、')}）` : ''}`;
+      else if (isClassNine && (deny || allow))
+        summary = `${deny ? '不接' : only ? '仅接' : '可接'}第9类危险品`;
+      if (summary && !display.includes(summary)) display.push(summary);
+    } else if (/^\d{1,3}\s*分泡$/u.test(part)) {
+      const summary = part.replace(/\s+/gu, '');
+      if (!display.includes(summary)) display.push(summary);
+    }
+  }
+  return { display, restrictions };
+}
+
+export function remarkApplicability(requirement, parsed) {
+  if (!requirement.active) return 'unrestricted';
+  const rules = parsed.restrictions;
+  if (requirement.lithiumSectionTwo) {
+    if (!requirement.dangerousClassNine && rules.some(rule => rule.isClassNine && rule.only)) return 'unknown';
+    const relevant = rules.filter(rule => rule.isLithium || rule.isSectionTwo);
+    if (relevant.some(rule => rule.deny)) return 'excluded';
+    const matching = relevant.filter(rule => rule.isLithium && rule.isSectionTwo && rule.allow);
+    if (!matching.length) return 'unknown';
+    if (matching.some(rule => rule.pi.length && requirement.pi.length
+      && !requirement.pi.every(pi => rule.pi.includes(pi)))) return 'excluded';
+    if (!matching.some(rule => !rule.pi.length || requirement.pi.length)) return 'unknown';
+  }
+  if (requirement.dangerousClassNine) {
+    const relevant = rules.filter(rule => rule.isClassNine);
+    if (relevant.some(rule => rule.deny)) return 'excluded';
+    if (!relevant.some(rule => rule.allow)) return 'unknown';
+  }
+  return 'confirmed';
+}

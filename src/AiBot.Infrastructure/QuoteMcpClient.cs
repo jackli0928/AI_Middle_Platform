@@ -212,8 +212,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
     }
 
     private static string NoQuoteReply(JsonElement data) =>
-        data.TryGetProperty("localFilter", out var filter) && filter.ValueKind == JsonValueKind.Object
-        && data.TryGetProperty("customerReply", out var reply) && reply.ValueKind == JsonValueKind.String
+        data.TryGetProperty("customerReply", out var reply) && reply.ValueKind == JsonValueKind.String
             ? ValidateReply(reply.GetString()) : "当前条件下暂无运价";
 
     private static void ThrowIfToolError(JsonElement payload)

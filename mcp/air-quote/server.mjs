@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
+import { customerCargoRequirement, interpretRemarks, remarkApplicability } from './remarks.mjs';
 
 const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
 const noQuotes = { status: 'no_quotes', customerReply: '当前条件下暂无运价', quotes: [] };
@@ -220,25 +221,8 @@ function quotePriceUnit(quote) {
   return displayText(quote.price_unit) || `${currency}/${legacyUnit}`;
 }
 
-function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
+function formatQuoteLine(quote, price, priceUnit) {
   let priceText = `${price}${priceUnit}`;
-  const transferFee = displayText(quote.transfer_fee);
-  const minimumFee = displayText(quote.min_fee);
-  const transferRate = Number(transferFee);
-  const minimum = Number(minimumFee);
-  if (transferRate > 0) {
-    // Normalize binary floating-point noise before testing the minimum boundary.
-    const transferTotal = Number((chargeableWeight * transferRate).toPrecision(15));
-    if (minimum > 0 && Number.isFinite(transferRate) && transferTotal > minimum) {
-      const decimals = Math.max(price.match(/\.(\d+)$/)?.[1].length ?? 0,
-        transferFee.match(/\.(\d+)$/)?.[1].length ?? 0);
-      const combined = (Number(price) + transferRate).toFixed(Math.min(decimals, 100));
-      priceText = `${combined}${priceUnit}`;
-    } else {
-      priceText += `+${transferFee}`;
-      if (minimum > 0) priceText += `(MIN ${minimumFee})`;
-    }
-  }
 
   const cabin = displayText(quote.cw_type);
   const aircraft = displayText(quote.jx_type);
@@ -320,7 +304,13 @@ function renderResult(body, rawQuotes, expiry, requestParameters) {
   if (body.transit_filter && filtered.quotes.length === 0)
     return result({ status: 'no_quotes', customerReply: noTransitMatchReply(body.transit_filter),
       quotes: rawQuotes, localFilter: filtered.stats, ...extra });
-  const customerReply = formatQuoteReply(body, filtered.quotes, expiry);
+  const requirement = customerCargoRequirement(body.all_content);
+  const applicable = requirement.active ? filtered.quotes.filter(quote =>
+    remarkApplicability(requirement, interpretRemarks(quote?.fees_remarks)) === 'confirmed') : filtered.quotes;
+  if (requirement.active && !applicable.length)
+    return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
+      quotes: rawQuotes, ...extra });
+  const customerReply = formatQuoteReply(body, applicable, expiry);
   if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
   if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
   return result({ status: 'quoted', customerReply, quotes: rawQuotes,
@@ -373,7 +363,8 @@ function selectPlans(plans, requestedFlightType) {
 function formatPlan({ label, rows }, index) {
   const schedule = formatPlanField('', rows.map(row => row.schedule));
   const expiry = formatPlanField('失效日期 ', rows.map(row => row.expiry));
-  const heading = [label, schedule, expiry].filter(Boolean).join('　');
+  const remarks = formatPlanField('备注：', rows.map(row => row.remark));
+  const heading = [label, schedule, expiry, remarks].filter(Boolean).join('　');
   const title = `**方案 ${index + 1}｜${heading}**`;
   const showEffectiveTimes = new Set(rows.map(row => row.effectiveAt)).size > 1;
   const details = rows.map(({ text, effectiveAt }) =>
@@ -414,7 +405,8 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate) {
     }
     const frequency = displayText(quote.frequency);
     plan.rows.push({
-      text: formatQuoteLine(quote, price, priceUnit, chargeableWeight),
+      text: formatQuoteLine(quote, price, priceUnit),
+      remark: interpretRemarks(quote.fees_remarks).display.map(displayText).join('；'),
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),
       expiry: quoteExpiryDate(quote, fallbackExpiryDate),

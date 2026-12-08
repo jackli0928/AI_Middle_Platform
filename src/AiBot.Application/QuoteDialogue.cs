@@ -252,7 +252,7 @@ public static class QuoteDialogue
             return new(state, "请确认本票货物条件：" + string.Join("、", unclearConditions)
                 + "。直接回复实际情况即可；确认前不会查询运价。", []);
 
-        var unrepresentable = QuoteCargoConditions.Unrepresentable(state.CargoConditions);
+        var unrepresentable = QuoteCargoConditions.UnrepresentableForQuote(state.CargoConditions, state.CustomerMessages);
         if (unrepresentable.Length > 0 && !state.BaseRateApproved)
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
                 + "。当前报价接口无法单独筛选这些条件，直接查询不能保证适用价格。若只需要基础参考价，请回复“仅查基础运价”；实际承运和适用价格仍需人工确认。", []);

@@ -131,6 +131,18 @@ public static class QuoteCargoConditions
         return unsupported.Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    // Section II lithium can be checked against each returned rate's fees_remarks.
+    // Other unsupported conditions still require explicit base-rate consent.
+    public static string[] UnrepresentableForQuote(IReadOnlyList<QuoteCargoCondition> conditions,
+        IEnumerable<string> customerMessages)
+    {
+        var text = string.Join("\n", customerMessages);
+        var hasSectionTwo = Regex.IsMatch(text, @"第二部分|第\s*二\s*部分|section\s*ii", RegexOptions.IgnoreCase);
+        return hasSectionTwo && conditions.Any(x => x.Key == "lithium" && x.Status == "present")
+            ? Unrepresentable(conditions).Where(x => x != "锂电细类").ToArray()
+            : Unrepresentable(conditions);
+    }
+
     public static string[] NeedClarification(IReadOnlyList<QuoteCargoCondition> conditions) =>
         conditions.Where(x => x.Status is "uncertain" or "conflict")
             .Select(x => x.Label + (x.Status == "conflict" ? "前后矛盾" : "尚未确认"))

@@ -410,7 +410,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     { requestLog.Complete("failed"); results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
                     catch { requestLog.Complete("unknown"); throw; }
                 }
-                var limitedConditions = QuoteCargoConditions.Unrepresentable(step.State.CargoConditions);
+                var limitedConditions = QuoteCargoConditions.UnrepresentableForQuote(
+                    step.State.CargoConditions, step.State.CustomerMessages);
                 if (completedRoutes > 0 && limitedConditions.Length > 0)
                     results[^1] += "\n\n提示：本次仅查询基础参考运价；" + string.Join("、", limitedConditions)
                         + "未被报价接口单独筛选，实际承运和适用价格需人工确认。";

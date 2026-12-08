@@ -5,7 +5,7 @@
   "bin": {
     "air-quote-mcp": "server.mjs"
   },
-  "files": ["server.mjs"],
+  "files": ["server.mjs", "remarks.mjs"],
   "engines": {
     "node": ">=18.0.0"
   },
