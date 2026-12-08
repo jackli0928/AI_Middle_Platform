@@ -34,6 +34,7 @@ export function interpretRemarks(value) {
   for (const part of parts) {
     if (internal.test(part) || priced.test(part)) continue;
     const share = volumeShare.exec(part);
+    const looseShare = part.match(/(?:^|\s)(\d{1,3})\s*分泡(?=\s|$)/u);
     if (share) {
       const summary = `${share[1]}方以内，${share[2]}分泡`;
       if (!display.includes(summary)) display.push(summary);
@@ -66,6 +67,9 @@ export function interpretRemarks(value) {
       if (summary && !display.includes(summary)) display.push(summary);
     } else if (/^\d{1,3}\s*分泡$/u.test(part)) {
       const summary = part.replace(/\s+/gu, '');
+      if (!display.includes(summary)) display.push(summary);
+    } else if (looseShare) {
+      const summary = `${looseShare[1]}分泡`;
       if (!display.includes(summary)) display.push(summary);
     }
   }

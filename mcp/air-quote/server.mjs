@@ -389,12 +389,14 @@ function selectPlans(plans, requestedFlightType) {
 function formatPlan({ label, rows }, index) {
   const schedule = formatPlanField('', rows.map(row => row.schedule));
   const expiry = formatPlanField('失效日期 ', rows.map(row => row.expiry));
-  const remarks = formatPlanField('备注：', rows.map(row => row.remark));
-  const heading = [label, schedule, expiry, remarks].filter(Boolean).join('　');
+  const sharedRemark = rows[0]?.remark && rows.every(row => row.remark === rows[0].remark)
+    ? rows[0].remark : '';
+  const heading = [label, schedule, expiry, sharedRemark && `备注：${sharedRemark}`].filter(Boolean).join('　');
   const title = `**方案 ${index + 1}｜${heading}**`;
   const showEffectiveTimes = new Set(rows.map(row => row.effectiveAt)).size > 1;
-  const details = rows.map(({ text, effectiveAt }) =>
-    showEffectiveTimes && effectiveAt ? `${text}　生效时间 ${effectiveAt}` : text);
+  const details = rows.map(({ text, effectiveAt, remark }) => [text,
+    !sharedRemark && remark ? `备注：${remark}` : '',
+    showEffectiveTimes && effectiveAt ? `生效时间 ${effectiveAt}` : ''].filter(Boolean).join('　'));
   return [title, ...details].join('  \n');
 }
 
@@ -533,7 +535,7 @@ async function handle(line) {
       send(id, { result: {
         protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions.at(-1),
         capabilities: { tools: {} },
-        serverInfo: { name: 'air-quote', version: '1.0.18' },
+        serverInfo: { name: 'air-quote', version: '1.0.19' },
       } });
       break;
     case 'ping':

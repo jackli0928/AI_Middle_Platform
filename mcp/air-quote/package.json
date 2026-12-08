@@ -1,6 +1,6 @@
 {
   "name": "air-freight-quote-mcp",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Stdio MCP server for test air freight quotes",
   "bin": {
     "air-quote-mcp": "server.mjs"
