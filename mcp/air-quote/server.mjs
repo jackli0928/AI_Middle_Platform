@@ -28,7 +28,7 @@ const properties = {
   piece: { type: 'integer', minimum: 1, maximum: 2147483647 },
   gross_weight: { type: 'number', exclusiveMinimum: 0, description: '总毛重 kg' },
   volume: { type: 'number', exclusiveMinimum: 0, description: '总体积 m³。可使用客户明确提供的总量，或按尺寸和各组件数计算。尺寸未注明单位时按厘米换算；尺寸或件数不足时先补齐。' },
-  cargo_type: { enum: ['普货', '带电', '温控', '电商', '冷藏', '危险品'], description: '已确认的货物类别，包装或品名不能单独确定货型' },
+  cargo_type: { enum: ['普货', '带电', '锂电', '温控', '电商', '冷藏', '危险品'], description: '已确认的货物类别；锂电与普通带电分开，包装或品名不能单独确定货型' },
   cargo_filter: { type: 'object', description: '仅用于本地逐条备注筛选，不发送到上游 API。lithiumSection 为已确认的锂电 Section，pi 为已确认的包装指令编号。',
     properties: { lithiumSection: { enum: ['II'] }, pi: { type: 'string' } }, additionalProperties: false },
   base_rate_only: { type: 'boolean', description: '客户明确同意仅查基础参考运价时使用；不按承运备注确认适用性，不发送到上游 API。' },
@@ -234,8 +234,23 @@ function quotePriceUnit(quote) {
   return displayText(quote.price_unit) || `${currency}/${legacyUnit}`;
 }
 
-function formatQuoteLine(quote, price, priceUnit) {
+function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
   let priceText = `${price}${priceUnit}`;
+  const transferFee = displayText(quote.transfer_fee);
+  const minimumFee = displayText(quote.min_fee);
+  const transferRate = Number(transferFee);
+  const minimum = Number(minimumFee);
+  if (transferRate > 0 && Number.isFinite(transferRate)) {
+    const transferTotal = Number((chargeableWeight * transferRate).toPrecision(15));
+    if (minimum > 0 && transferTotal > minimum) {
+      const decimals = Math.max(price.match(/\.(\d+)$/)?.[1].length ?? 0,
+        transferFee.match(/\.(\d+)$/)?.[1].length ?? 0);
+      priceText = `${(Number(price) + transferRate).toFixed(Math.min(decimals, 100))}${priceUnit}`;
+    } else {
+      priceText += `+${transferFee}`;
+      if (minimum > 0) priceText += `(MIN ${minimumFee})`;
+    }
+  }
 
   const cabin = displayText(quote.cw_type);
   const aircraft = displayText(quote.jx_type);
@@ -433,7 +448,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate) {
     }
     const frequency = displayText(quote.frequency);
     plan.rows.push({
-      text: formatQuoteLine(quote, price, priceUnit),
+      text: formatQuoteLine(quote, price, priceUnit, chargeableWeight),
       remark: interpretRemarks(quote.fees_remarks).display.map(displayText).join('；'),
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),

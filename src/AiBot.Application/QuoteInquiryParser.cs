@@ -5,7 +5,10 @@ namespace AiBot.Application;
 
 public static partial class QuoteInquiryParser
 {
-    public const string PieceUnitPattern = @"(?:超高托盘|塑料托盘|木托盘|托盘|卡板|纸箱|木箱|框箱|件|箱|托|袋|桶|卷|捆|包|PCS?|CTNS?|PLTS?|PALLETS?|PIECES?|CARTONS?|BOX(?:ES)?|PKGS?|PACKAGES?|BAGS?|SACKS?|BALES?|BUNDLES?|CRATES?|CASES?|DRUMS?|ROLLS?|SKIDS?)";
+    public const string PieceUnitPattern = @"(?:超高托盘|塑料托盘|木托盘|托盘|卡板|纸箱|木箱|框箱|件|箱|托|拖(?![\p{L}])|袋|桶|卷|捆|包|PCS?|CTNS?|PLTS?|PALLETS?|PIECES?|CARTONS?|BOX(?:ES)?|PKGS?|PACKAGES?|BAGS?|SACKS?|BALES?|BUNDLES?|CRATES?|CASES?|DRUMS?|ROLLS?|SKIDS?)";
+    private static readonly Regex DimensionTriple = new(@"(?<![\d.])\d+(?:\.\d+)?\s*[x×*]\s*\d+(?:\.\d+)?\s*[x×*]\s*\d+(?:\.\d+)?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    public static bool IsDimensionCoordinate(string content, int index) =>
+        DimensionTriple.Matches(content).Cast<Match>().Any(match => index >= match.Index && index < match.Index + match.Length);
     private static readonly HashSet<string> CommonOriginAirports = ["SZX", "CAN"];
     public static bool IsCompleteInquiry(string content)
     {
@@ -43,14 +46,15 @@ public static partial class QuoteInquiryParser
             fields["destination"] = routeDestination;
 
         var totalPieces = TotalPiecePattern().Matches(content);
-        var pieces = PiecePattern().Matches(content);
-        var selected = totalPieces.Count == 1 ? totalPieces[0] : pieces.Count == 1 ? pieces[0] : null;
+        var pieces = PiecePattern().Matches(content).Cast<Match>()
+            .Where(match => !IsDimensionCoordinate(content, match.Index)).ToArray();
+        var selected = totalPieces.Count == 1 ? totalPieces[0] : pieces.Length == 1 ? pieces[0] : null;
         if (selected is null && totalPieces.Count == 0)
         {
             var lineEnd = content.IndexOfAny(['\r', '\n']);
-            if (lineEnd > 0 && pieces.Cast<Match>().Count(match => match.Index < lineEnd) == 1
+            if (lineEnd > 0 && pieces.Count(match => match.Index < lineEnd) == 1
                 && !Regex.IsMatch(content[..lineEnd], @"\d\s*[x×*]\s*\d"))
-                selected = pieces.Cast<Match>().First(match => match.Index < lineEnd);
+                selected = pieces.First(match => match.Index < lineEnd);
         }
         if (selected is not null && int.TryParse(selected.Groups[1].Value, out var count) && count > 0)
             fields["piece"] = count;

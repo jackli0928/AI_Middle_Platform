@@ -36,6 +36,14 @@
 .rule-source-note{margin-top:5px;max-width:220px;font-size:11px}
 .rule-source-note summary{color:var(--accent);cursor:pointer}
 .rule-source-note p{margin:6px 0 0;line-height:1.5;color:#61736b;overflow-wrap:anywhere}
+.rule-ambiguous{color:#9c6837!important}
+.rule-variants-row td{padding:0 20px 11px;border-bottom:1px solid #f0f3f0}
+.rule-variants-row summary{font-size:10px;color:var(--accent);cursor:pointer}
+.rule-variant-item{display:flex;align-items:center;gap:12px;padding:8px 0 8px 13px;border-bottom:1px solid var(--line);font-size:10px;color:#64796b}
+.rule-variant-item:last-child{border-bottom:0}
+.rule-variant-item .text-link{margin-left:auto}
+.rule-variant-item form{margin:0}
+.rule-variant-item .delete-button{width:25px;height:25px}
 .rule-form-intro{display:flex;gap:13px;align-items:flex-start;padding:17px 19px;margin-bottom:16px;border:1px solid #cfe7dc;background:#edf7f2;border-radius:13px}
 .rule-form-intro svg{color:var(--accent);margin-top:1px}
 .rule-form-intro strong{color:var(--ink);font-size:13px}

@@ -16,6 +16,7 @@ public static class AirlineCodeResolver
         ("O3", ["顺丰航空", "SF Airlines"]),
         ("QR", ["卡塔尔航空", "卡航", "Qatar Airways"]),
         ("TK", ["土耳其航空", "土航", "Turkish Airlines"]),
+        ("LH", ["汉莎航空", "德国汉莎", "Lufthansa"]),
         ("EK", ["阿联酋航空", "阿联酋航", "Emirates"]),
         ("SQ", ["新加坡航空", "新航", "Singapore Airlines"]),
         ("CX", ["国泰航空", "国泰", "Cathay Pacific"]),

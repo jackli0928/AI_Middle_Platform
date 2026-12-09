@@ -356,6 +356,26 @@ internal static class AutomationTests
         check(labelled.Volume is { } labelledVolume && Math.Abs(labelledVolume - 0.12) < 0.000001,
             "长宽高分别标注单位也可计算总体积");
         var axisUnits = QuoteVolumeResolver.Resolve("目的地 LAX，2件80kg，每件尺寸60cm×40cm×50cm", 2, null);
+        var palletTypoInquiry = "1200KG 6.4CBM 10拖 0.8*0.8*1 LAX 麻烦看看";
+        var palletTypo = QuoteDialogue.Apply(new QuoteDialogueState(), palletTypoInquiry, new Dictionary<string, object>());
+        check(palletTypo.Ready && (int)palletTypo.Calls[0]["piece"] == 10
+            && (double)palletTypo.Calls[0]["gross_weight"] == 1200
+            && (double)palletTypo.Calls[0]["volume"] == 6.4
+            && (string)palletTypo.Calls[0]["destination"] == "LAX"
+            && (string)palletTypo.Calls[0]["packing"] == "托盘",
+            "10拖识别为10托，尺寸末尾的1 LAX不作为未知包装单位追问");
+        var anotherTrailingAirport = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "1200KG 6.4CBM 10托 0.8×0.8×1 JFK", new Dictionary<string, object>());
+        check(anotherTrailingAirport.Ready && (int)anotherTrailingAirport.Calls[0]["piece"] == 10
+            && (string)anotherTrailingAirport.Calls[0]["destination"] == "JFK",
+            "任意尺寸末位数字加机场码不触发未知包装单位追问");
+        check(!QuoteInquiryParser.Parse("1200KG 6.4CBM 0.8*0.8*1 PCS LAX").ContainsKey("piece")
+            && !QuoteInquiryParser.Parse("1200KG 6.4CBM 10拖车 LAX").ContainsKey("piece"),
+            "尺寸坐标和拖车不冒充货物件数");
+        var unknownUnitAfterDimension = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 1200KG 6.4CBM 10 CTQ 0.8*0.8*1", new Dictionary<string, object>());
+        check(!unknownUnitAfterDimension.Ready && unknownUnitAfterDimension.Question!.Contains("CTQ"),
+            "真正未知的包装单位仍需确认");
         check(axisUnits.Volume is { } axisVolume && Math.Abs(axisVolume - 0.24) < 0.000001,
             "三边分别标注单位的尺寸可计算总体积");
         var implicitCm = QuoteDialogue.Apply(new QuoteDialogueState(), "深圳发MUC，2件500kg，每件尺寸60x40x50，普货", new Dictionary<string, object>());
@@ -499,22 +519,80 @@ internal static class AutomationTests
         var jfkApproved = QuoteDialogue.Apply(jfkWithModel.State, "仅查基础运价", new Dictionary<string, object>());
         check(jfkApproved.Ready && (string)jfkApproved.Calls[0]["destination"] == "JFK"
             && (int)jfkApproved.Calls[0]["piece"] == 4
-            && (string)jfkApproved.Calls[0]["cargo_type"] == "带电"
+            && (string)jfkApproved.Calls[0]["cargo_type"] == "锂电"
             && (string)jfkApproved.Calls[0]["all_content"] == jfkInquiry + "\n仅查基础运价",
-            "客户确认后保留锂电原文并用现有 MCP 枚举查询带电基础运价");
+            "客户确认后保留锂电原文并按锂电类型查询基础运价");
         var sectionTwo = QuoteDialogue.Apply(new QuoteDialogueState(),
             "DOH 2件/500kg/2cbm，第二部分锂电", new Dictionary<string, object>());
-        check(sectionTwo.Ready && sectionTwo.Calls[0]["cargo_type"].Equals("带电")
+        check(sectionTwo.Ready && sectionTwo.Calls[0]["cargo_type"].Equals("锂电")
             && sectionTwo.Calls[0]["all_content"].Equals("DOH 2件/500kg/2cbm，第二部分锂电"),
             "明确第二部分锂电可查询并交由 MCP 按逐条备注确认适用性");
+        var lithiumDangerous = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "DOH 2件/500kg/2cbm，第二部分锂电危险品", new Dictionary<string, object>());
+        check(lithiumDangerous.Ready && lithiumDangerous.Calls[0]["cargo_type"].Equals("锂电"),
+            "锂电同时标注危险品时仍按具体锂电货型传输");
+        var unOnly = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "YVR 1件/282kg/5.645cbm UN3841 CLASS9，请报价", new Dictionary<string, object>());
+        check(!unOnly.Ready && unOnly.Question!.Contains("UN 3841")
+            && unOnly.Question.Contains("正式运输品名") && !unOnly.Question.Contains("第一部分"),
+            "未经核对的 UN 编号和 CLASS9 不被猜成锂电分类");
+        var unSection = QuoteDialogue.Apply(unOnly.State, "属于锂电第二部分", new Dictionary<string, object>());
+        check(!unSection.Ready && unSection.State.LithiumSection == "II"
+            && unSection.Question!.Contains("已记录本票为锂电第二部分")
+            && unSection.Question.Contains("UN 3841") && !unSection.Question.Contains("已识别本票条件"),
+            "补充第二部分后保留已确认信息并明确指出仍需核对的 UN 编号");
+        var correctedUn = QuoteDialogue.Apply(unSection.State, "UN3481", new Dictionary<string, object>());
+        check(correctedUn.Ready && correctedUn.State.LithiumSection == "II"
+            && correctedUn.Calls[0]["cargo_type"].Equals("锂电")
+            && correctedUn.Calls[0].ContainsKey("cargo_filter"),
+            "更正为已核对锂电 UN 后沿用第二部分信息查价");
+        var knownUn = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "YVR 1件/282kg/5.645cbm UN3481 CLASS9，请报价", new Dictionary<string, object>());
+        check(!knownUn.Ready && knownUn.Question!.Contains("第一部分")
+            && knownUn.State.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"),
+            "已核对锂电 UN 编号即使没有锂电字样也会追问 Section");
+        var knownPi = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "YVR 1件/282kg/5.645cbm PI966，请报价", new Dictionary<string, object>());
+        check(!knownPi.Ready && knownPi.State.LithiumPi == "966"
+            && knownPi.Question!.Contains("第一部分"),
+            "已核对的锂电 PI 编号也能触发分类追问，不要求锂电关键词");
+        var knownUnConfirmed = QuoteDialogue.Apply(knownUn.State, "第二部分", new Dictionary<string, object>());
+        check(knownUnConfirmed.Ready && knownUnConfirmed.Calls[0]["cargo_type"].Equals("锂电")
+            && knownUnConfirmed.Calls[0].ContainsKey("cargo_filter"),
+            "已核对 UN 和第二部分不再被通用 UN 条件重复拦截");
+        var classNinePatch = QuoteDialogue.ParseModelPatch(
+            "{\"fields\":{},\"conditions\":[{\"label\":\"CLASS9\",\"status\":\"present\",\"evidence\":\"CLASS9\"}]}",
+            "YVR 1件/282kg/5.645cbm UN3481 CLASS9，请报价");
+        var classNineInquiry = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "YVR 1件/282kg/5.645cbm UN3481 CLASS9，请报价", classNinePatch);
+        check(QuoteDialogue.Apply(classNineInquiry.State, "第二部分", new Dictionary<string, object>()).Ready,
+            "已核对锂电 UN 对应的 CLASS9 标签不造成第二次通用追问");
+        var revisedSection = QuoteDialogue.Apply(knownUnConfirmed.State, "更正为第一部分", new Dictionary<string, object>());
+        check(!revisedSection.Ready && revisedSection.Question!.Contains("第一部分锂电"),
+            "更正 Section 后按当前草稿状态判断，不沿用历史第二部分放行");
         var sectionTwoPi = QuoteDialogue.Apply(sectionTwo.State, "966", new Dictionary<string, object>());
         check(sectionTwoPi.Ready && sectionTwoPi.State.LithiumPi == "966",
             "客户按追问只回复 PI 数字时可继续本票筛选");
         var lithiumQuestion = QuoteDialogue.Apply(new QuoteDialogueState(),
             "DOH 2件/500kg/2cbm，货物锂电", new Dictionary<string, object>());
         check(!lithiumQuestion.Ready && lithiumQuestion.Question!.Contains("PI")
-            && lithiumQuestion.Question.Contains("Section"),
+            && lithiumQuestion.Question.Contains("Section")
+            && lithiumQuestion.Question.Contains("第一部分")
+            && lithiumQuestion.Question.Contains("第二部分"),
             "笼统锂电先询问已确认的运输分类而非假定适用价格");
+        var pi970Question = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "BCN,49 CTNS/289 KGS/2.13 CBM\n含锂电 PI970", new Dictionary<string, object>());
+        check(!pi970Question.Ready && pi970Question.Calls.Count == 0
+            && pi970Question.State.LithiumPi == "970"
+            && pi970Question.Question!.Contains("PI970")
+            && pi970Question.Question.Contains("第一部分")
+            && pi970Question.Question.Contains("第二部分")
+            && pi970Question.Question.Contains("？"),
+            "已有 PI970 时明确追问 Section，不重复索要 PI 或只给基础运价选项");
+        var pi970Confirmed = QuoteDialogue.Apply(pi970Question.State, "第二部分", new Dictionary<string, object>());
+        check(pi970Confirmed.Ready && pi970Confirmed.State.LithiumPi == "970"
+            && pi970Confirmed.Calls[0].ContainsKey("cargo_filter"),
+            "客户补充第二部分后沿用已记录的 PI970 查询");
         var lithiumDetails = QuoteDialogue.Apply(lithiumQuestion.State,
             "Section II，PI966", new Dictionary<string, object>());
         check(lithiumDetails.Ready && lithiumDetails.Calls[0].ContainsKey("cargo_filter"),
@@ -812,6 +890,22 @@ internal static class AutomationTests
         check(!unknownOrigin.Ready && unknownOrigin.Question!.Contains("起运地机场三字码")
             && QuoteRouteResolver.Parse("汉堡发SVO").OriginNeedsConfirmation,
             "明确给出但尚无唯一机场映射的起运城市需确认，不能静默省略");
+        var confirmedOrigin = QuoteDialogue.Apply(unknownOrigin.State, "HAM", new Dictionary<string, object>());
+        check(confirmedOrigin.Ready && confirmedOrigin.Calls[0]["origin"].Equals("HAM")
+            && confirmedOrigin.Calls[0]["destination"].Equals("SVO"),
+            "已追问起运地时单独回复机场码应填写起运地，不重复追问");
+        const string shanghaiInquiry = "1个托盘 玻璃板 80*60*97cm，0.4656 m:363kg，\n上海到 BIO 要上海LH价格";
+        check(AirlineCodeResolver.ParsePositive(shanghaiInquiry) == "LH", "紧邻中文的 LH 航司代码应识别：" + AirlineCodeResolver.ParsePositive(shanghaiInquiry));
+        var shanghaiStep = QuoteDialogue.Apply(new QuoteDialogueState(), shanghaiInquiry,
+            new Dictionary<string, object> { ["piece"] = 1, ["volume"] = 0.4656 });
+        check(shanghaiStep.Ready && shanghaiStep.Calls[0]["origin"].Equals("PVG,SHA")
+            && shanghaiStep.Calls[0]["destination"].Equals("BIO")
+            && shanghaiStep.Calls[0]["company_code"].Equals("LH")
+            && (int)shanghaiStep.Calls[0]["piece"] == 1,
+            "上海出发按浦东和虹桥查询，不猜单一机场且保留指定航司：" + shanghaiStep.Question + " " + JsonSerializer.Serialize(shanghaiStep.State.Fields));
+        check(QuoteRouteResolver.Parse("上海浦东到BIO").Origin == "PVG"
+            && QuoteRouteResolver.Parse("上海虹桥到BIO").Origin == "SHA",
+            "明确指定上海机场时只查询指定机场");
         var groundedPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"destination\":{\"value\":\"LAX\",\"evidence\":\"飞LAX\"},\"piece\":{\"value\":2,\"evidence\":\"不存在\"}}}", "飞LAX");
         check(groundedPatch.ContainsKey("destination") && !groundedPatch.ContainsKey("piece"), "模型字段必须有当前消息中的原文证据");
         var unsafeVolume = QuoteDialogue.ParseModelPatch("{\"fields\":{\"volume\":{\"value\":2.5,\"evidence\":\"120x100x106cm\"},\"piece\":{\"value\":2,\"evidence\":\"两托\"}}}", "两托，120x100x106cm");

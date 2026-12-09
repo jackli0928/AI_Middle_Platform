@@ -75,6 +75,19 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', 
       { ...actualRemarks[0], fees_remarks: '55分泡' },
       { ...actualRemarks[1], fees_remarks: '55分泡' }], snapshot_expiry_date: '2026-12-11' },
 } }) + '\n');
+child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: {
+  name: 'filter_air_quote_result', arguments: { destination: 'DOH', piece: 2, gross_weight: 500,
+    volume: 2, cargo_type: '锂电', cargo_filter: { lithiumSection: 'II', pi: '966' },
+    all_content: 'PVG-DOH 2件500kg2方，PI966第二部分锂电', snapshot_quotes: limited,
+    snapshot_expiry_date: '2026-12-11' },
+} }) + '\n');
+for (const [id, grossWeight, transferFee, minFee] of [[11, 500, '3', '1500'],
+  [12, 501, '3', '1500'], [13, 500, '0', '1500']])
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: {
+    name: 'filter_air_quote_result', arguments: { destination: 'DOH', piece: 2, gross_weight: grossWeight,
+      volume: 2, all_content: 'PVG-DOH 2件500kg2方', snapshot_quotes: [{ ...quotes[0],
+        transfer_fee: transferFee, min_fee: minFee }], snapshot_expiry_date: '2026-12-11' },
+  } }) + '\n');
 child.stdin.end();
 await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 const responses = output.trim().split('\n').map(line => JSON.parse(line));
@@ -99,4 +112,11 @@ assert.doesNotMatch(data(7).customerReply, /44\.00CNY\/KG[^\n]*备注：/);
 assert.doesNotMatch(data(8).customerReply, /43\.00CNY\/KG/);
 assert.equal((data(9).customerReply.match(/备注：55分泡/g) ?? []).length, 1);
 assert.match(data(9).customerReply, /\*\*方案 1[^\n]*备注：55分泡\*\*/);
+assert.equal(data(10).status, 'quoted');
+assert.match(data(1).customerReply, /50\.50CNY\/KG\+3/);
+assert.match(data(11).customerReply, /50\.50CNY\/KG\+3\(MIN 1500\)/);
+assert.match(data(12).customerReply, /53\.50CNY\/KG/);
+assert.doesNotMatch(data(12).customerReply, /MIN 1500/);
+assert.match(data(13).customerReply, /50\.50CNY\/KG/);
+assert.doesNotMatch(data(13).customerReply, /MIN 1500|CNY\/KG\+0/);
 console.log('Remark display, applicability and final-price checks passed.');

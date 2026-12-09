@@ -9,6 +9,10 @@
         new { Code = "unspecified", Label = "类别未指定", Short = "未指定" }
     };
     var usableCount = Model.Count(x => x.LimitType == "loadable" && x.Verified && x.Enabled);
+    bool AtLeast(double? candidate, double? other) => other is null || candidate is { } value && value >= other.Value;
+    bool Covers(AirlineSizeRule candidate, AirlineSizeRule other) =>
+        AtLeast(candidate.MaxLengthCm, other.MaxLengthCm) && AtLeast(candidate.MaxWidthCm, other.MaxWidthCm)
+        && AtLeast(candidate.MaxHeightCm, other.MaxHeightCm) && AtLeast(candidate.MaxPieceKg, other.MaxPieceKg);
 }
 
 <div class="page-heading">
@@ -72,6 +76,13 @@
                             <thead><tr><th>具体机型</th><th>尺寸资料</th><th>适用范围</th><th>类型与状态</th><th>操作</th></tr></thead>
                             <tbody>
                             @foreach (var rule in rules) {
+                                var variants = rules.Where(x => x.AircraftType == rule.AircraftType
+                                    && x.Origin == rule.Origin && x.Destination == rule.Destination
+                                    && x.FlightNumber == rule.FlightNumber && x.LimitType == rule.LimitType
+                                    && x.ValidFrom == rule.ValidFrom && x.ValidTo == rule.ValidTo
+                                    && x.Enabled == rule.Enabled).ToList();
+                                var representative = variants.FirstOrDefault(x => variants.All(other => Covers(x, other)));
+                                if (representative is not null && representative.Id != rule.Id) continue;
                                 <tr>
                                     <td><strong>@(rule.AircraftType.Length > 0 ? rule.AircraftType : "未指定具体机型")</strong></td>
                                     <td class="rule-size-cell"><strong>宽 @(rule.MaxWidthCm?.ToString("0.##") ?? "—") × 高 @(rule.MaxHeightCm?.ToString("0.##") ?? "—") cm</strong><small>长 @(rule.MaxLengthCm?.ToString("0.##") ?? "—") cm · 单件 @(rule.MaxPieceKg?.ToString("0.##") ?? "—") kg</small></td>
@@ -79,9 +90,17 @@
                                     <td><span class="badge @(rule.LimitType == "loadable" ? "success" : "neutral")">@(rule.LimitType == "door" ? "舱门参考" : rule.LimitType == "uld" ? "ULD 参考" : "单件装载上限")</span><div class="rule-status"><span>@(rule.Verified ? "来源已核对" : "待核对")</span><span>@(rule.Enabled ? "已启用" : "已停用")</span></div>
                                         @if (rule.SourceUrl.Length > 0) { <a class="text-link" href="@rule.SourceUrl" target="_blank" rel="noopener noreferrer">查看来源</a> }
                                         @if (rule.Compartment.Length > 0 || rule.SourceNote.Length > 0) { <details class="rule-source-note"><summary>记录细节</summary>@if (rule.Compartment.Length > 0) { <p>资料位置：@rule.Compartment</p> }@if (rule.SourceNote.Length > 0) { <p>@rule.SourceNote</p> }</details> }
+                                        @if (representative is null && variants.Count > 1) { <small class="rule-ambiguous">多组限制互不包含，需逐组核对</small> }
                                     </td>
                                     <td><div class="table-actions"><a class="text-link" asp-action="Edit" asp-route-id="@rule.Id">编辑</a><form asp-action="Delete" method="post" data-delete-name="@rule.AirlineCode @rule.AircraftType @rule.Compartment" data-delete-kind="尺寸规则"><input name="id" value="@rule.Id" type="hidden"/><button class="icon-button delete-button" title="删除规则" aria-label="删除 @rule.AirlineCode @rule.AircraftType @rule.Compartment"><svg><use href="#i-trash"/></svg></button></form></div></td>
                                 </tr>
+                                @if (representative is not null && variants.Count > 1) {
+                                    <tr class="rule-variants-row"><td colspan="5"><details><summary>展开同机型的其他 @(variants.Count - 1) 条原始资料</summary>
+                                        @foreach (var alternative in variants.Where(x => x.Id != rule.Id)) {
+                                            <div class="rule-variant-item"><span>宽 @(alternative.MaxWidthCm?.ToString("0.##") ?? "—") × 高 @(alternative.MaxHeightCm?.ToString("0.##") ?? "—") cm · @(alternative.Compartment.Length > 0 ? alternative.Compartment : "位置未指定")</span><a class="text-link" asp-action="Edit" asp-route-id="@alternative.Id">编辑</a><form asp-action="Delete" method="post" data-delete-name="@alternative.AirlineCode @alternative.AircraftType @alternative.Compartment" data-delete-kind="尺寸规则"><input name="id" value="@alternative.Id" type="hidden"/><button class="icon-button delete-button" title="删除规则" aria-label="删除 @alternative.AirlineCode @alternative.AircraftType @alternative.Compartment"><svg><use href="#i-trash"/></svg></button></form></div>
+                                        }
+                                    </details></td></tr>
+                                }
                             }
                             </tbody>
                         </table></div>

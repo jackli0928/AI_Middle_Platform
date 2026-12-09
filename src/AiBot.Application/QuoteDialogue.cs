@@ -184,6 +184,23 @@ public static class QuoteDialogue
             if (confirmation.Success && confirmation.Groups["code"].Value.Equals(priorAirportHints[0], StringComparison.OrdinalIgnoreCase)
                 || Affirmative.IsMatch(message)) patch["destination"] = priorAirportHints[0];
         }
+        if (state.OriginNeedsConfirmation && state.Fields.ContainsKey("destination"))
+        {
+            var reply = BareAirportReply.Match(message);
+            if (!reply.Success) reply = ConfirmedAirport.Match(message);
+            if (reply.Success)
+            {
+                var code = reply.Groups["code"].Value.ToUpperInvariant();
+                if (!QuoteRouteResolver.IsNonAirportToken(code) && !NonPieceUnits.Contains(code.ToLowerInvariant())
+                    && !KnownPieceUnit.IsMatch(code))
+                {
+                    patch["origin"] = code;
+                    if (patch.TryGetValue("destination", out var replyDestination)
+                        && replyDestination is string destinationCode && destinationCode.Equals(code, StringComparison.OrdinalIgnoreCase))
+                        patch.Remove("destination");
+                }
+            }
+        }
         var route = QuoteRouteResolver.Parse(message);
         if (route.OriginNeedsConfirmation)
         {
@@ -205,7 +222,7 @@ public static class QuoteDialogue
             if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
             else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
         }
-        if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*托", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
+        if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*(?:托|拖(?![\p{L}]))", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
         var clearService = Regex.IsMatch(message, @"不要直飞|不要求直飞|直飞转飞均可");
         var clearCargo = Regex.IsMatch(message, @"不带电|无电池|不要带电|货型不确定");
 
@@ -269,16 +286,28 @@ public static class QuoteDialogue
             return new(state, "请确认本票货物条件：" + string.Join("、", unclearConditions)
                 + "。直接回复实际情况即可；确认前不会查询运价。", []);
 
+        var unNumbers = QuoteCargoConditions.UnNumbers(state.CargoConditions);
+        var unverifiedUn = unNumbers.Where(x => !QuoteCargoConditions.IsRecognizedLithiumUn(x)).ToArray();
+        if (unverifiedUn.Length > 0 && !state.BaseRateApproved)
+            return new(state, (state.LithiumSection.Length > 0 ? $"已记录本票为锂电第{(state.LithiumSection == "II" ? "二" : "一")}部分；" : "")
+                + "UN " + string.Join("、UN ", unverifiedUn)
+                + " 未能从已核对的锂电 UN 编号对照中确认。请核对运输文件上的 UN 编号及正式运输品名；仅有 CLASS9 不能确定锂电分类。若只需不保证适用性的基础参考价，可回复“仅查基础运价”。", []);
+
         if (state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present")
             && state.LithiumSection.Length == 0 && !state.BaseRateApproved)
-            return new(state, "本票提到锂电。请提供已确认的锂电运输分类（Section）及适用的 PI 包装指令编号；如暂时无法确认，可回复“仅查基础运价”，实际承运和适用价格仍需人工确认。", []);
+        {
+            var question = state.LithiumPi.Length > 0
+                ? $"已记录本票含锂电，包装指令为 PI{state.LithiumPi}。PI 编号不能单独确定锂电属于第几部分。请确认本票适用第一部分（Section I）还是第二部分（Section II）？可直接回复“第一部分”或“第二部分”。"
+                : "已记录本票含锂电。请提供已确认的锂电分类：适用第一部分（Section I）还是第二部分（Section II），以及 PI 包装指令编号？";
+            return new(state, question + "如暂时无法确认，可回复“仅查基础运价”；该价格仅供参考，实际承运及适用价格仍需人工确认。", []);
+        }
         if (piCodes.Length > 1 && !state.BaseRateApproved)
             return new(state, "本票出现多个 PI 编号，请确认当前这票货物适用的单一编号；若为混装，请分别提供各组货物资料。", []);
         if (state.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present")
             && state.LithiumSection == "I" && !state.BaseRateApproved)
             return new(state, "已记录本票为第一部分锂电。当前报价备注筛选不能确认该分类的适用价格；如只需基础参考运价，请回复“仅查基础运价”，实际承运需与航线确认。", []);
 
-        var unrepresentable = QuoteCargoConditions.UnrepresentableForQuote(state.CargoConditions, state.CustomerMessages);
+        var unrepresentable = QuoteCargoConditions.UnrepresentableForQuote(state.CargoConditions, state.LithiumSection);
         if (unrepresentable.Length > 0 && !state.BaseRateApproved)
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
                 + "。当前报价接口无法单独筛选这些条件，直接查询不能保证适用价格。若只需要基础参考价，请回复“仅查基础运价”；实际承运和适用价格仍需人工确认。", []);
@@ -345,8 +374,11 @@ public static class QuoteDialogue
             && !KnownPieceUnit.IsMatch(x)).Distinct(StringComparer.Ordinal).ToArray();
 
     private static string[] UnknownPieceHints(string message) => ModelPieceUnit.Matches(message).Cast<Match>()
-        .Where(x => !NonPieceUnits.Contains(x.Groups["unit"].Value.ToLowerInvariant())
-            && !KnownPieceUnit.IsMatch(x.Groups["unit"].Value)).Select(x => x.Value)
+        .Where(x => !QuoteInquiryParser.IsDimensionCoordinate(message, x.Index)
+            && !NonPieceUnits.Contains(x.Groups["unit"].Value.ToLowerInvariant())
+            && !KnownPieceUnit.IsMatch(x.Groups["unit"].Value)
+            && !x.Groups["unit"].Value.Equals(QuoteRouteResolver.InferTrailingDestination(message), StringComparison.OrdinalIgnoreCase))
+        .Select(x => x.Value)
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static bool ValidPieceEvidence(string source, int pieces, JsonElement field)
@@ -357,7 +389,8 @@ public static class QuoteDialogue
         if (!field.TryGetProperty("unit_kind", out var kind) || kind.ValueKind != JsonValueKind.String
             || !ModelUnitKinds.Contains(kind.GetString()!.Trim().ToLowerInvariant())) return false;
         var candidates = ModelPieceUnit.Matches(source).Cast<Match>()
-            .Where(match => !NonPieceUnits.Contains(match.Groups["unit"].Value.ToLowerInvariant()))
+            .Where(match => !QuoteInquiryParser.IsDimensionCoordinate(source, match.Index)
+                && !NonPieceUnits.Contains(match.Groups["unit"].Value.ToLowerInvariant()))
             .Select(match => int.TryParse(match.Groups["count"].Value, out var count) ? count : 0)
             .Distinct().ToArray();
         if (candidates.Length > 0) return candidates.Length == 1 && candidates[0] == pieces;
@@ -369,7 +402,7 @@ public static class QuoteDialogue
 
     private static bool Allowed(string name, string value) => name switch
     {
-        "cargo_type" => value is "普货" or "带电" or "温控" or "电商" or "冷藏" or "危险品",
+        "cargo_type" => value is "普货" or "带电" or "锂电" or "温控" or "电商" or "冷藏" or "危险品",
         "server_type" => value is "转飞" or "直飞",
         "packing" => value is "托盘" or "卡板" or "超高托盘" or "桶" or "卷" or "袋" or "纸箱" or "木箱" or "框箱" or "捆包" or "散货",
         "customs" => value is "快件" or "9610",

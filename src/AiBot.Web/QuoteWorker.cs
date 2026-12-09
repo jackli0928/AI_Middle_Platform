@@ -465,20 +465,28 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     catch (QuoteMcpInputException ex)
                     {
                         requestLog.Complete("rejected");
-                        var labels = ex.MissingFields.Select(x => x switch
+                        if (ex.MissingFields.Count == 0)
                         {
-                            "origin" => "起运地", "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
-                            "volume" => "总体积", "company_code" => "航司二字码", _ => "本票询价原文"
-                        }).ToArray();
-                        results.Add("请补充或确认询价信息：" + (labels.Length > 0 ? string.Join("、", labels) : "当前报价条件")
-                            + "。直接回复需要补充的信息即可。");
+                            logger.LogWarning("报价工具拒绝请求，但未返回缺失字段；请核对运行中的 MCP 参数定义。");
+                            results.Add("报价工具未能处理本次请求，请稍后重试；无需重复提供询价信息。");
+                        }
+                        else
+                        {
+                            var labels = ex.MissingFields.Select(x => x switch
+                            {
+                                "origin" => "起运地", "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
+                                "volume" => "总体积", "company_code" => "航司二字码", _ => "本票询价原文"
+                            }).ToArray();
+                            results.Add("请补充或确认询价信息：" + string.Join("、", labels)
+                                + "。直接回复需要补充的信息即可。");
+                        }
                     }
                     catch (Exception) when (step.Calls.Count > 1 && !ct.IsCancellationRequested)
                     { requestLog.Complete("failed"); results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
                     catch { requestLog.Complete("unknown"); throw; }
                 }
                 var limitedConditions = QuoteCargoConditions.UnrepresentableForQuote(
-                    step.State.CargoConditions, step.State.CustomerMessages);
+                    step.State.CargoConditions, step.State.LithiumSection);
                 if (step.State.BaseRateApproved
                     && step.State.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"))
                     limitedConditions = limitedConditions.Append("锂电细类").Distinct(StringComparer.Ordinal).ToArray();

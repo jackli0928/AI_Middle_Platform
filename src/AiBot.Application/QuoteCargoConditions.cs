@@ -8,12 +8,22 @@ public sealed record QuoteCargoCondition(string Key, string Label, string Status
 
 public static class QuoteCargoConditions
 {
+    private static readonly HashSet<string> LithiumUnNumbers = ["3090", "3091", "3480", "3481"];
+    private static readonly Regex UnNumberPattern = new(@"(?<![A-Za-z0-9])UN\s?(?<number>\d{4})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LithiumPiPattern = new(@"(?<![A-Za-z0-9])PI\s?(?<number>96[5-9]|970)(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static string[] UnNumbers(IReadOnlyList<QuoteCargoCondition> conditions) => conditions
+        .Where(x => x.Key == "un_number" && x.Status == "present")
+        .SelectMany(x => UnNumberPattern.Matches(x.Evidence).Select(m => m.Groups["number"].Value))
+        .Distinct(StringComparer.Ordinal).ToArray();
+
+    public static bool IsRecognizedLithiumUn(string number) => LithiumUnNumbers.Contains(number);
     private sealed record Definition(string Key, string Label, string? CargoType, string Positive, string Negative = "", bool NeedsBaseRateConsent = false);
 
     private static readonly Definition[] Catalog =
     [
         new("battery", "带电", "带电", @"带电|含电|锂电|电池|充电宝|蓄电池|battery|batteries", @"不带电|无电池|不含电池|没有电池|不含锂电|非带电|without batteries?|no batteries?"),
-        new("lithium", "锂电细类", null, @"锂(?:离子|金属)?电(?:池)?|lithium(?:[- ]?ion|[- ]?metal)?(?: batteries?| battery)?|充电宝", @"不含锂电|无锂电|没有锂电|不是锂电|非锂电|non[- ]lithium", true),
+        new("lithium", "锂电细类", "锂电", @"锂(?:离子|金属)?电(?:池)?|lithium(?:[- ]?ion|[- ]?metal)?(?: batteries?| battery)?|充电宝", @"不含锂电|无锂电|没有锂电|不是锂电|非锂电|non[- ]lithium", true),
         new("dangerous", "危险品", "危险品", @"危险品|危品|(?<![A-Za-z])DG(?![A-Za-z])|dangerous goods|hazardous cargo", @"非危险品|不是危险品|无危险品|non[- ]hazardous"),
         new("un_number", "UN 编号", null, @"(?<![A-Za-z0-9])UN\s?\d{4}(?!\d)", "", true),
         new("temperature", "温控", "温控", @"温控|恒温|控温|temperature[- ]controlled", @"不(?:需|要)温控|无需温控|非温控"),
@@ -61,6 +71,16 @@ public static class QuoteCargoConditions
                 results.Add(new(definition.Key, definition.Label, "uncertain", positive.Value));
             else if (positive.Success) results.Add(new(definition.Key, definition.Label, "present", positive.Value));
             else if (negative.Success) results.Add(new(definition.Key, definition.Label, "absent", negative.Value));
+        }
+        var lithiumUn = UnNumberPattern.Matches(message).Select(x => x.Groups["number"].Value)
+            .FirstOrDefault(IsRecognizedLithiumUn);
+        var lithiumPi = LithiumPiPattern.Match(message);
+        if ((lithiumUn is not null || lithiumPi.Success) && !results.Any(x => x.Key == "lithium"))
+        {
+            var evidence = lithiumUn is not null ? "UN" + lithiumUn : lithiumPi.Value.ToUpperInvariant();
+            results.Add(new("lithium", "锂电细类", "present", evidence));
+            if (!results.Any(x => x.Key == "battery"))
+                results.Add(new("battery", "带电", "present", evidence));
         }
         return results;
     }
@@ -113,7 +133,9 @@ public static class QuoteCargoConditions
 
     public static string? MappedCargoType(IReadOnlyList<QuoteCargoCondition> conditions)
     {
+        var hasLithium = conditions.Any(x => x.Key == "lithium" && x.Status == "present");
         var kinds = conditions.Where(x => x.Status == "present")
+            .Where(x => !(hasLithium && x.Key is "battery" or "dangerous"))
             .Join(Catalog, fact => fact.Key, definition => definition.Key, (_, definition) => definition.CargoType)
             .Where(x => x is not null).Distinct(StringComparer.Ordinal).ToArray();
         return kinds.Length == 1 ? kinds[0] : null;
@@ -122,7 +144,9 @@ public static class QuoteCargoConditions
     public static string[] Unrepresentable(IReadOnlyList<QuoteCargoCondition> conditions)
     {
         var active = conditions.Where(x => x.Status == "present").ToArray();
-        var mapped = active.Join(Catalog, fact => fact.Key, definition => definition.Key,
+        var hasLithium = active.Any(x => x.Key == "lithium");
+        var mapped = active.Where(x => !(hasLithium && x.Key is "battery" or "dangerous"))
+            .Join(Catalog, fact => fact.Key, definition => definition.Key,
             (_, definition) => definition.CargoType).Where(x => x is not null).Distinct(StringComparer.Ordinal).ToArray();
         var unsupported = active.Join(Catalog, fact => fact.Key, definition => definition.Key,
             (_, definition) => definition).Where(x => x.NeedsBaseRateConsent).Select(x => x.Label)
@@ -134,12 +158,14 @@ public static class QuoteCargoConditions
     // Section II lithium can be checked against each returned rate's fees_remarks.
     // Other unsupported conditions still require explicit base-rate consent.
     public static string[] UnrepresentableForQuote(IReadOnlyList<QuoteCargoCondition> conditions,
-        IEnumerable<string> customerMessages)
+        string lithiumSection)
     {
-        var text = string.Join("\n", customerMessages);
-        var hasSectionTwo = Regex.IsMatch(text, @"第二部分|第\s*二\s*部分|section\s*ii", RegexOptions.IgnoreCase);
-        return hasSectionTwo && conditions.Any(x => x.Key == "lithium" && x.Status == "present")
-            ? Unrepresentable(conditions).Where(x => x != "锂电细类").ToArray()
+        var unNumbers = UnNumbers(conditions);
+        var verifiedLithiumUn = unNumbers.Length > 0 && unNumbers.All(IsRecognizedLithiumUn);
+        return lithiumSection == "II" && conditions.Any(x => x.Key == "lithium" && x.Status == "present")
+            ? Unrepresentable(conditions).Where(x => x != "锂电细类"
+                && !(x == "UN 编号" && verifiedLithiumUn)
+                && !(verifiedLithiumUn && Regex.IsMatch(x, @"^(?:CLASS\s*9|第?9类)$", RegexOptions.IgnoreCase))).ToArray()
             : Unrepresentable(conditions);
     }
 

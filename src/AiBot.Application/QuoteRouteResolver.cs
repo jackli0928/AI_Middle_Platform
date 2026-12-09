@@ -16,8 +16,13 @@ public static class QuoteRouteResolver
     {
         ["深圳"] = "SZX", ["深圳宝安"] = "SZX",
         ["广州"] = "CAN", ["广州白云"] = "CAN",
+        ["上海浦东"] = "PVG", ["上海虹桥"] = "SHA",
         ["新加坡"] = "SIN",
         ["法兰克福"] = "FRA", ["洛杉矶"] = "LAX"
+    };
+    private static readonly Dictionary<string, string> OriginCityAirports = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["上海"] = "PVG,SHA"
     };
 
     private static readonly Regex RoutePattern = new(
@@ -71,9 +76,12 @@ public static class QuoteRouteResolver
         if (destination is null) return new(null, null);
         var rawOrigin = match.Groups["origin"].Value;
         if (rawOrigin.StartsWith('从') && rawOrigin.Length > 2) rawOrigin = rawOrigin[1..];
-        var origin = Normalize(rawOrigin);
+        var origin = NormalizeOrigin(rawOrigin);
         return new(origin, destination, origin is null);
     }
+
+    public static string? NormalizeOrigin(string value) => OriginCityAirports.TryGetValue(value.Trim(), out var airports)
+        ? airports : Normalize(value);
 
     public static string? Normalize(string value)
     {
