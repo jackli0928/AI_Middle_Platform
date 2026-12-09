@@ -403,6 +403,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                 await ReportProgressAsync(robot, message, "询价条件已识别，正在查询运价…", ct);
                 var results = new List<string>();
                 var completedRoutes = 0;
+                var completedRouteIndexes = new List<int>();
                 var pendingCargoDetails = false;
                 var routeIndex = 0;
                 foreach (var call in step.Calls)
@@ -450,6 +451,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                             }, toolOverride: useSnapshot ? "filter_air_quote_result" : null));
                         requestLog.Complete("succeeded");
                         completedRoutes++;
+                        completedRouteIndexes.Add(results.Count - 1);
                         if (diagnostic is not null)
                         {
                             var requested = call.TryGetValue("origin", out var origin) ? origin.ToString() : "未指定";
@@ -460,7 +462,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     {
                         requestLog.Complete("succeeded");
                         pendingCargoDetails = true;
-                        results.Add(ex.Question);
+                        results.Add(step.Calls.Count > 1 ? call["destination"] + "：" + ex.Question : ex.Question);
                     }
                     catch (QuoteMcpInputException ex)
                     {
@@ -468,7 +470,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                         if (ex.MissingFields.Count == 0)
                         {
                             logger.LogWarning("报价工具拒绝请求，但未返回缺失字段；请核对运行中的 MCP 参数定义。");
-                            results.Add("报价工具未能处理本次请求，请稍后重试；无需重复提供询价信息。");
+                            results.Add((step.Calls.Count > 1 ? call["destination"] + "：" : "")
+                                + "报价工具未能处理本次请求，请稍后重试；无需重复提供询价信息。");
                         }
                         else
                         {
@@ -477,12 +480,13 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                                 "origin" => "起运地", "destination" => "目的地", "piece" => "件数", "gross_weight" => "总毛重",
                                 "volume" => "总体积", "company_code" => "航司二字码", _ => "本票询价原文"
                             }).ToArray();
-                            results.Add("请补充或确认询价信息：" + string.Join("、", labels)
+                            results.Add((step.Calls.Count > 1 ? call["destination"] + "：" : "")
+                                + "请补充或确认询价信息：" + string.Join("、", labels)
                                 + "。直接回复需要补充的信息即可。");
                         }
                     }
                     catch (Exception) when (step.Calls.Count > 1 && !ct.IsCancellationRequested)
-                    { requestLog.Complete("failed"); results.Add((call.TryGetValue("origin", out var airport) ? airport + "：" : "") + "报价接口暂时不可用，请稍后重试。"); }
+                    { requestLog.Complete("failed"); results.Add(call["destination"] + "：报价接口暂时不可用，请稍后重试。"); }
                     catch { requestLog.Complete("unknown"); throw; }
                 }
                 var limitedConditions = QuoteCargoConditions.UnrepresentableForQuote(
@@ -491,8 +495,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                     && step.State.CargoConditions.Any(x => x.Key == "lithium" && x.Status == "present"))
                     limitedConditions = limitedConditions.Append("锂电细类").Distinct(StringComparer.Ordinal).ToArray();
                 if (completedRoutes > 0 && limitedConditions.Length > 0)
-                    results[^1] += "\n\n提示：本次仅查询基础参考运价；" + string.Join("、", limitedConditions)
-                        + "未被报价接口单独筛选，实际承运和适用价格需人工确认。";
+                    foreach (var index in completedRouteIndexes)
+                        results[index] += "\n\n提示：本次仅查询基础参考运价；" + string.Join("、", limitedConditions)
+                            + "未被报价接口单独筛选，实际承运和适用价格需人工确认。";
                 foreach (var routeReply in results)
                     extraAnswers.AddRange(QuoteReplySegments.Split(routeReply, 4096));
                 businessReply = string.Join("\n\n", results);

@@ -832,6 +832,82 @@ internal static class AutomationTests
             && airportListStep.Calls[0]["origin"].Equals("SZX,CAN")
             && airportListStep.Calls[0]["destination"].Equals("LHR"),
             "逗号分隔的机场列表不会被靠近目的地的单机场覆盖");
+        var twoDestinations = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "PVG-FRA/AMS,49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(twoDestinations.Ready && twoDestinations.Calls.Count == 2
+            && twoDestinations.Calls[0]["origin"].Equals("PVG")
+            && twoDestinations.Calls[0]["destination"].Equals("FRA")
+            && twoDestinations.Calls[1]["destination"].Equals("AMS")
+            && twoDestinations.Calls.All(call => call["piece"].Equals(49)
+                && call["gross_weight"].Equals(289d) && call["volume"].Equals(2.13d)),
+            "单起运地多目的地按目的地分别请求并共享本票货量");
+        var destinationOnlyList = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "目的地FRA/AMS，49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(destinationOnlyList.Ready && destinationOnlyList.Calls.Count == 2
+            && destinationOnlyList.Calls.All(call => !call.ContainsKey("origin"))
+            && destinationOnlyList.Calls[1]["destination"].Equals("AMS"),
+            "仅列出多个目的地时不猜测起运地");
+        var originDestinationLists = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "SZX/CAN-FRA/AMS,49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(originDestinationLists.Ready && originDestinationLists.Calls.Count == 2
+            && originDestinationLists.Calls.All(call => call["origin"].Equals("SZX,CAN"))
+            && originDestinationLists.Calls[0]["destination"].Equals("FRA")
+            && originDestinationLists.Calls[1]["destination"].Equals("AMS"),
+            "多起运地多目的地按目的地请求，保留每次请求的完整起运地列表");
+        var naturalDestinationLists = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "从SZX或CAN发往FRA和AMS，49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(naturalDestinationLists.Ready && naturalDestinationLists.Calls.Count == 2
+            && naturalDestinationLists.Calls.All(call => call["origin"].Equals("SZX,CAN"))
+            && naturalDestinationLists.Calls[1]["destination"].Equals("AMS"),
+            "自然语言的多起运地和多目的地也按目的地分别请求");
+        var pairedDestinations = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "SZX-FRA、CAN-AMS，49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(pairedDestinations.Ready && pairedDestinations.Calls.Count == 2
+            && pairedDestinations.Calls[0]["origin"].Equals("SZX")
+            && pairedDestinations.Calls[0]["destination"].Equals("FRA")
+            && pairedDestinations.Calls[1]["origin"].Equals("CAN")
+            && pairedDestinations.Calls[1]["destination"].Equals("AMS"),
+            "明确配对的航线只请求客户指定的组合");
+        var slashPairedDestinations = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "SZX-FRA/CAN-AMS，49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(slashPairedDestinations.Ready && slashPairedDestinations.Calls.Count == 2
+            && slashPairedDestinations.Calls[0]["origin"].Equals("SZX")
+            && slashPairedDestinations.Calls[1]["origin"].Equals("CAN"),
+            "斜杠分隔的配对航线不扩展成起运地与目的地交叉组合");
+        var destinationDraft = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "PVG-FRA/AMS，49 CTNS", new Dictionary<string, object>());
+        var resumedDestinationDraft = JsonSerializer.Deserialize<QuoteDialogueState>(
+            JsonSerializer.Serialize(destinationDraft.State))!;
+        var destinationFollowup = QuoteDialogue.Apply(resumedDestinationDraft,
+            "289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(!destinationDraft.Ready && destinationFollowup.Ready && destinationFollowup.Calls.Count == 2
+            && destinationFollowup.Calls[0]["destination"].Equals("FRA")
+            && destinationFollowup.Calls[1]["destination"].Equals("AMS"),
+            "多轮补齐货量时保留两个目的地");
+        var correctedOrigin = QuoteDialogue.Apply(JsonSerializer.Deserialize<QuoteDialogueState>(
+                JsonSerializer.Serialize(destinationFollowup.State))!,
+            "起运地改为SZX", new Dictionary<string, object> { ["origin"] = "SZX" });
+        check(correctedOrigin.Ready && correctedOrigin.Calls.Count == 2
+            && correctedOrigin.Calls.All(call => call["origin"].Equals("SZX")),
+            "独立多目的地更正起运地后更新每次请求");
+        var correctedDestination = QuoteDialogue.Apply(destinationFollowup.State,
+            "只要FRA", new Dictionary<string, object>());
+        check(correctedDestination.Ready && correctedDestination.Calls.Count == 1
+            && correctedDestination.Calls[0]["destination"].Equals("FRA"),
+            "客户明确收窄为单一目的地时清除旧的多目的地清单");
+        var unclearRoutes = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "PVG-FRA/AMS/CAN-LHR，49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
+        check(!unclearRoutes.Ready && unclearRoutes.Question!.Contains("对应关系"),
+            "混杂的路线清单追问对应关系，不只询第一个目的地");
+        var pairedOriginCorrection = QuoteDialogue.Apply(pairedDestinations.State,
+            "起运地改为PVG", new Dictionary<string, object> { ["origin"] = "PVG" });
+        check(!pairedOriginCorrection.Ready && pairedOriginCorrection.Question!.Contains("对应关系"),
+            "配对航线更正单一起运地时先确认各航线对应关系");
+        var transitEndpoint = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "SZX-FRA、CAN-AMS，49 CTNS/289 KGS/2.13 CBM，不走CAN",
+            new Dictionary<string, object> { ["__transit"] = new TransitFilterUpdate([], ["CAN"], "any", true, false) });
+        check(!transitEndpoint.Ready && transitEndpoint.Question!.Contains("中转点不能与本票起运地或目的地相同"),
+            "中转限制检查覆盖每条配对航线的起运地");
         using var diagnosticPayload = JsonDocument.Parse("""
             {"status":"quoted","customerReply":"空运报价｜CAN → LHR","quotes":[
               {"line":"SZX-PEK-LHR"},{"line":"CAN-LHR"},{"line":"CAN-HAN-LHR"}]}

@@ -8,6 +8,7 @@ public sealed class QuoteDialogueState
 {
     public Dictionary<string, string> Fields { get; set; } = new(StringComparer.Ordinal);
     public List<string> CustomerMessages { get; set; } = [];
+    public List<QuoteDestinationRoute> DestinationRoutes { get; set; } = [];
     public string DimensionMessage { get; set; } = "";
     public double? DeclaredVolume { get; set; }
     public bool OriginNeedsConfirmation { get; set; }
@@ -42,6 +43,8 @@ public static class QuoteDialogue
     private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ConfirmedAirport = new(@"^\s*(?:是|对|确认|没错|就是)\s*(?<code>[A-Za-z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex BareAirportReply = new(@"^\s*(?<code>[A-Za-z]{3})\s*[。.!！]?[\s]*$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex OnlyDestination = new(@"(?:只要|仅查|仅需|目的地改为|目的地改成|目的地更正为)\s*(?<code>[A-Za-z]{3})(?![A-Za-z])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Affirmative = new(@"^\s*(?:是|对|确认|没错|正确)\s*(?:$|[，,。\s])", RegexOptions.Compiled);
     private static readonly Regex KnownPieceUnit = new(@"^" + QuoteInquiryParser.PieceUnitPattern + "$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly HashSet<string> ModelUnitKinds = ["piece", "package", "carton", "box", "pallet", "bag", "crate", "drum", "roll", "bundle"];
@@ -124,7 +127,10 @@ public static class QuoteDialogue
         state.CustomerMessages.Add(message);
         if (modelPatch.TryGetValue("__transit", out var transitValue) && transitValue is TransitFilterUpdate transitUpdate)
             TransitQuoteFilter.Apply(state.Transit, transitUpdate);
-        else if (TransitQuoteFilter.MayContainRestriction(message)) state.Transit.NeedsClarification = true;
+        else if (TransitQuoteFilter.MayContainRestriction(message)
+            && !(state.DestinationRoutes.Count > 0 && Regex.IsMatch(message,
+                @"^\s*(?:只要|仅查|仅需)\s*[A-Za-z]{3}\s*[。.!！]?\s*$", RegexOptions.IgnoreCase)))
+            state.Transit.NeedsClarification = true;
         var conditionUpdates = QuoteCargoConditions.Scan(message).ToList();
         if (modelPatch.TryGetValue("__conditions", out var extra) && extra is IReadOnlyList<QuoteCargoCondition> modelConditions)
             conditionUpdates.AddRange(modelConditions);
@@ -149,6 +155,23 @@ public static class QuoteDialogue
         { state.LithiumSection = ""; state.LithiumPi = ""; }
         var patch = modelPatch.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         foreach (var field in QuoteInquiryParser.Parse(message)) patch[field.Key] = field.Value;
+        if (state.DestinationRoutes.Count > 0 && OnlyDestination.Match(message) is { Success: true } onlyDestination)
+            patch["destination"] = onlyDestination.Groups["code"].Value.ToUpperInvariant();
+        var destinationRoutes = QuoteDestinationRoutes.Parse(message);
+        if (destinationRoutes.Count == 0 && QuoteDestinationRoutes.LooksLikeMultipleDestinations(message))
+            return new(state, "请确认本票要报价的起运地和目的地对应关系；每条配对航线请分别写出，或明确哪些起运地均可发往哪些目的地。", []);
+        if (destinationRoutes.Count > 0)
+        {
+            state.DestinationRoutes = destinationRoutes.ToList();
+            patch["destination"] = destinationRoutes[0].Destination;
+            if (destinationRoutes[0].Origin is { } routeOrigins) patch["origin"] = routeOrigins;
+        }
+        else if (state.DestinationRoutes.Count > 0
+            && patch.TryGetValue("destination", out var updatedDestination)
+            && updatedDestination is string code
+            && (code != state.DestinationRoutes[0].Destination
+                || Regex.IsMatch(message, @"(?:只要|仅查|改为|改成|更正为)\s*" + Regex.Escape(code), RegexOptions.IgnoreCase)))
+            state.DestinationRoutes.Clear();
         if (AirlineCodeResolver.ParsePositive(message) is { } airlineCodes) patch["company_code"] = airlineCodes;
         if (AirlineCodeResolver.ClearsPreference(message))
         {
@@ -207,10 +230,10 @@ public static class QuoteDialogue
             state.Fields.Remove("origin");
             state.OriginNeedsConfirmation = true;
         }
-        if (route.Origin is not null && !(patch.TryGetValue("origin", out var modelOrigin)
+        if (destinationRoutes.Count == 0 && route.Origin is not null && !(patch.TryGetValue("origin", out var modelOrigin)
             && modelOrigin is string { } modelOrigins && modelOrigins.Contains(',')))
             patch["origin"] = route.Origin;
-        if (route.Destination is not null) patch["destination"] = route.Destination;
+        if (destinationRoutes.Count == 0 && route.Destination is not null) patch["destination"] = route.Destination;
         var airportList = AirportOriginList.Matches(message);
         if (airportList.Count == 1)
             patch["origin"] = string.Join(',', Regex.Split(airportList[0].Groups["list"].Value, @"\s*[,，/／、]\s*")
@@ -221,6 +244,18 @@ public static class QuoteDialogue
         {
             if (Regex.IsMatch(message, @"(?:深圳|SZX)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "SZX";
             else if (Regex.IsMatch(message, @"(?:广州|CAN)\s*(?:出|起飞|机场)", RegexOptions.IgnoreCase)) patch["origin"] = "CAN";
+        }
+        if (destinationRoutes.Count == 0 && state.DestinationRoutes.Count > 0
+            && patch.TryGetValue("origin", out var updatedOrigin) && updatedOrigin is string newOrigin
+            && !newOrigin.Equals(state.Fields.GetValueOrDefault("origin"), StringComparison.OrdinalIgnoreCase))
+        {
+            var routeOrigins = state.DestinationRoutes.Select(x => x.Origin).Distinct(StringComparer.Ordinal).ToArray();
+            if (routeOrigins.Length > 1)
+                return new(state, "请确认更正后的每条起运地与目的地对应关系。", []);
+            var normalizedOrigin = string.Join(',', Regex.Split(newOrigin, @"\s*[,，/／、]\s*")
+                .Select(QuoteRouteResolver.Normalize));
+            if (normalizedOrigin.Split(',').All(x => x.Length == 3))
+                state.DestinationRoutes = state.DestinationRoutes.Select(x => x with { Origin = normalizedOrigin }).ToList();
         }
         if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*(?:托|拖(?![\p{L}]))", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
         var clearService = Regex.IsMatch(message, @"不要直飞|不要求直飞|直飞转飞均可");
@@ -316,10 +351,11 @@ public static class QuoteDialogue
             return new(state, "请确认本票的中转点限制：哪些机场必须经过，哪些机场不能经过？可直接回复机场三字码及要求。确认前不会返回未筛选的报价。", []);
         if (state.Transit.Include.Count > 0 && state.Fields.GetValueOrDefault("server_type") == "直飞")
             return new(state, "本票同时要求直飞和经过指定中转点，请确认以哪项为准。", []);
-        if (state.Transit.Include.Contains(state.Fields["destination"])
-            || state.Transit.Exclude.Contains(state.Fields["destination"])
-            || state.Fields.TryGetValue("origin", out var transitOrigin)
-                && transitOrigin.Split(',').Any(code => state.Transit.Include.Contains(code) || state.Transit.Exclude.Contains(code)))
+        var routeEndpoints = state.DestinationRoutes.Count > 0
+            ? state.DestinationRoutes.SelectMany(x => new[] { x.Destination }.Concat(x.Origin?.Split(',') ?? []))
+            : new[] { state.Fields["destination"] }.Concat(state.Fields.TryGetValue("origin", out var transitOrigin)
+                ? transitOrigin.Split(',') : []);
+        if (routeEndpoints.Any(code => state.Transit.Include.Contains(code) || state.Transit.Exclude.Contains(code)))
             return new(state, "中转点不能与本票起运地或目的地相同，请确认实际要限制的中转机场。", []);
 
         var args = new Dictionary<string, object>();
@@ -336,7 +372,15 @@ public static class QuoteDialogue
         if (state.Transit.Active)
             args["transit_filter"] = new { include = state.Transit.Include,
                 exclude = state.Transit.Exclude, includeMode = state.Transit.IncludeMode };
-        return new(state, null, [args]);
+        if (state.DestinationRoutes.Count == 0) return new(state, null, [args]);
+        var calls = state.DestinationRoutes.Select(route =>
+        {
+            var call = new Dictionary<string, object>(args, StringComparer.Ordinal)
+            { ["destination"] = route.Destination };
+            if (route.Origin is { } origin) call["origin"] = origin;
+            return call;
+        }).ToArray();
+        return new(state, null, calls);
     }
 
     private static QuoteDialogueStep Question(QuoteDialogueState state, string missing) =>
