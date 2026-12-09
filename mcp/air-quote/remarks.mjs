@@ -10,6 +10,47 @@ const restricted = /仅|只(?:接|收|限)|限(?:接|收|于)|only/iu;
 const internal = /^(?:cargo_type|货型|适用货型)\s*[:：=]/iu;
 const priced = /^(?:价格|运价|费用|单价).{0,12}(?:已含|已加|已减|已计入|后端处理)/u;
 const volumeShare = /^(\d+(?:\.\d+)?)\s*(?:方|m³|CBM)\s*(?:以内|以下|内)\s*(\d{1,3})\s*分泡$/iu;
+const cargoSubjects = [
+  ['lithium', /锂电|锂离子电池|锂金属电池|lithium|第二部分|section\s*ii/iu],
+  ['battery', /带电|含电|电池|battery/iu],
+  ['temperature', /温控|恒温|控温|冷藏|冷冻|冷链|temperature[- ]controlled/iu],
+  ['dangerous', /危险品|危品|第?\s*9\s*类|class\s*9|dangerous goods/iu],
+  ['liquid', /液体|液态|liquid/iu],
+  ['powder', /粉末|粉状|powder/iu],
+  ['magnetic', /磁性|带磁|磁铁|magnetic/iu],
+  ['live', /活体|活物|live animals?/iu],
+];
+const cargoAssertion = /(?:可|能|允许|接受|承运|接|收|不接|不收|拒收|禁运|仅|只|限)/iu;
+
+function requestedCargoTopics(inquiry) {
+  const text = `${inquiry?.all_content ?? ''}\n${inquiry?.cargo_type ?? ''}`;
+  const requested = new Set(cargoSubjects.filter(([, pattern]) => pattern.test(text)).map(([topic]) => topic));
+  if (/不含锂电|无锂电|非锂电|不带电|无电池/iu.test(text) && inquiry?.cargo_type !== '锂电') {
+    requested.delete('lithium');
+    requested.delete('battery');
+  }
+  if (requested.has('lithium')) requested.add('battery');
+  return requested;
+}
+
+export function visibleRemarkDisplay(parsed, inquiry) {
+  const requested = requestedCargoTopics(inquiry);
+  return parsed.display.filter(item => {
+    if (!cargoAssertion.test(item)) return true;
+    const topics = cargoSubjects.filter(([, pattern]) => pattern.test(item)).map(([topic]) => topic);
+    // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
+    return topics.length ? topics.some(topic => requested.has(topic)) : false;
+  });
+}
+
+export function cargoRemarkMismatch(parsed, requirement, inquiry) {
+  const requested = requestedCargoTopics(inquiry);
+  return parsed.restrictions.some(rule =>
+    rule.only && rule.topic && !requested.has(rule.topic)
+    || rule.topic && requested.has(rule.topic) && rule.deny
+    || rule.isLithium && rule.isSectionTwo && rule.only && !requirement.lithiumSectionTwo
+    || rule.isClassNine && rule.only && !requirement.dangerousClassNine);
+}
 
 export function customerCargoRequirement(content) {
   let text = typeof content === 'string' ? content : '';
@@ -40,12 +81,16 @@ export function interpretRemarks(value) {
       if (!display.includes(summary)) display.push(summary);
       continue;
     }
+    if (looseShare) {
+      const summary = `${looseShare[1]}分泡`;
+      if (!display.includes(summary)) display.push(summary);
+    }
     if (/^(?:可收|能收|可接|能接)带电普货$/u.test(part)) {
       if (!display.includes('可收带电普货')) display.push('可收带电普货');
       continue;
     }
     if (/^(?:不收|不接|不可收|不能收)温控(?:货)?$/u.test(part)) {
-      restrictions.push({ rejectTemperature: true, evidence: part });
+      restrictions.push({ topic: 'temperature', deny: true, evidence: part });
       if (!display.includes('不收温控货')) display.push('不收温控货');
       continue;
     }
@@ -58,18 +103,22 @@ export function interpretRemarks(value) {
       const deny = negative.test(part);
       const only = restricted.test(part);
       const allow = positive.test(part) || only;
-      restrictions.push({ isLithium, isSectionTwo, isClassNine, pi, deny, only, allow, evidence: part });
+      restrictions.push({ topic: isLithium ? 'lithium' : isClassNine ? 'dangerous' : null,
+        isLithium, isSectionTwo, isClassNine, pi, deny, only, allow, evidence: part });
       let summary = '';
       if (isLithium && isSectionTwo && (deny || allow))
         summary = `${deny ? '不接' : only ? '仅接' : '可接'}第二部分锂电${pi.length ? `（PI ${pi.join('、')}）` : ''}`;
       else if (isClassNine && (deny || allow))
         summary = `${deny ? '不接' : only ? '仅接' : '可接'}第9类危险品`;
       if (summary && !display.includes(summary)) display.push(summary);
+    } else if (cargoAssertion.test(part)
+      && cargoSubjects.filter(([, pattern]) => pattern.test(part)).length === 1) {
+      const topic = cargoSubjects.find(([, pattern]) => pattern.test(part))[0];
+      const deny = negative.test(part);
+      restrictions.push({ topic, deny, only: restricted.test(part), evidence: part });
+      if (!display.includes(part)) display.push(part);
     } else if (/^\d{1,3}\s*分泡$/u.test(part)) {
       const summary = part.replace(/\s+/gu, '');
-      if (!display.includes(summary)) display.push(summary);
-    } else if (looseShare) {
-      const summary = `${looseShare[1]}分泡`;
       if (!display.includes(summary)) display.push(summary);
     }
   }

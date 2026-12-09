@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
-import { customerCargoRequirement, interpretRemarks, remarkApplicability } from './remarks.mjs';
+import { customerCargoRequirement, interpretRemarks, remarkApplicability,
+  visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
 
 const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
 const noQuotes = { status: 'no_quotes', customerReply: '当前条件下暂无运价', quotes: [] };
@@ -339,7 +340,7 @@ function renderResult(body, rawQuotes, expiry, requestParameters) {
     : customerCargoRequirement(body.all_content);
   const applicable = filtered.quotes.filter(quote => {
     const parsed = interpretRemarks(quote?.fees_remarks);
-    if (body.cargo_type === '温控' && parsed.restrictions.some(rule => rule.rejectTemperature)) return false;
+    if (!body.base_rate_only && cargoRemarkMismatch(parsed, requirement, body)) return false;
     return !requirement.active || remarkApplicability(requirement, parsed) === 'confirmed';
   });
   if (requirement.active && !applicable.length && requirement.lithiumSectionTwo && !requirement.pi.length
@@ -449,7 +450,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate) {
     const frequency = displayText(quote.frequency);
     plan.rows.push({
       text: formatQuoteLine(quote, price, priceUnit, chargeableWeight),
-      remark: interpretRemarks(quote.fees_remarks).display.map(displayText).join('；'),
+      remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),
       expiry: quoteExpiryDate(quote, fallbackExpiryDate),
