@@ -36,6 +36,8 @@ function requestedCargoTopics(inquiry) {
 export function visibleRemarkDisplay(parsed, inquiry) {
   const requested = requestedCargoTopics(inquiry);
   return parsed.display.filter(item => {
+    const volumeLimit = item.match(/^(\d+(?:\.\d+)?)方以内，\d{1,3}分泡$/u);
+    if (volumeLimit && Number(inquiry?.volume) > Number(volumeLimit[1])) return false;
     if (!cargoAssertion.test(item)) return true;
     const topics = cargoSubjects.filter(([, pattern]) => pattern.test(item)).map(([topic]) => topic);
     // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
@@ -74,14 +76,14 @@ export function interpretRemarks(value) {
   const restrictions = [];
   for (const part of parts) {
     if (internal.test(part) || priced.test(part)) continue;
-    const share = volumeShare.exec(part);
-    const looseShare = part.match(/(?:^|\s)(\d{1,3})\s*分泡(?=\s|$)/u);
+    const share = volumeShare.exec(part) || part.match(
+      /(?:^|[\s,，])(\d+(?:\.\d+)?)\s*(?:方|m³|CBM)\s*(?:以内|以下|内)\s*[,，]?\s*(\d{1,3})\s*分泡(?=\s|$|[,，])/iu);
+    const looseShare = part.match(/(?:^|[\s,，])(\d{1,3})\s*分泡(?=\s|$|[,，])/u);
     if (share) {
       const summary = `${share[1]}方以内，${share[2]}分泡`;
       if (!display.includes(summary)) display.push(summary);
-      continue;
-    }
-    if (looseShare) {
+      if (volumeShare.test(part)) continue;
+    } else if (looseShare) {
       const summary = `${looseShare[1]}分泡`;
       if (!display.includes(summary)) display.push(summary);
     }

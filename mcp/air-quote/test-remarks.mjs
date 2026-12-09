@@ -16,6 +16,17 @@ assert.equal(status(cargo, '不接第二部分锂电'), 'excluded');
 assert.deepEqual(interpretRemarks('cargo_type: 带电；55分泡；价格已含附加费').display, ['55分泡']);
 assert.deepEqual(interpretRemarks('可收带电普货/不收温控').display, ['可收带电普货', '不收温控货']);
 assert.deepEqual(interpretRemarks('10方以内 55分泡').display, ['10方以内，55分泡']);
+const poRemark = '能接第二部分锂电，第一部分单询，含有锂电池的货物，收取850/票检查费，55分泡';
+const poPalletRemark = '能接第二部分锂电，第一部分单询，含有锂电池的货物，收取850/票检查费,55分泡 托盘+1';
+const lhRemark = '能接第二部分锂电，第一部分单询，含有锂电池的货物，收取650/票检查费，5方以内 55分泡';
+const inquiry = { all_content: 'PVG-LEJ,49PLT/400 KGS/5.13 CBM', volume: 5.13, packing: '托盘' };
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks(poRemark), inquiry), ['55分泡']);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks(poPalletRemark), inquiry), ['55分泡']);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks(lhRemark), inquiry), []);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks(lhRemark), { ...inquiry, volume: 5 }), ['5方以内，55分泡']);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('5方以内，55分泡'), inquiry), []);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('5方以内，55分泡'), { ...inquiry, volume: 5 }), ['5方以内，55分泡']);
+assert.equal(remarkApplicability(piCargo, interpretRemarks('仅限966、967、969、970第二部分锂电')), 'confirmed');
 assert.deepEqual(interpretRemarks('55分泡 托盘+1').display, ['55分泡']);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('55分泡 可接第二部分锂电'),
   { all_content: '普通货物', cargo_type: '普货' }), ['55分泡']);
