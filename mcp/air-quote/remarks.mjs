@@ -35,13 +35,17 @@ function requestedCargoTopics(inquiry) {
 
 export function visibleRemarkDisplay(parsed, inquiry) {
   const requested = requestedCargoTopics(inquiry);
-  return parsed.display.filter(item => {
+  return parsed.display.flatMap(item => {
     const volumeLimit = item.match(/^(\d+(?:\.\d+)?)方以内，\d{1,3}分泡$/u);
-    if (volumeLimit && Number(inquiry?.volume) > Number(volumeLimit[1])) return false;
-    if (!cargoAssertion.test(item)) return true;
+    if (volumeLimit) {
+      const volume = Number(inquiry?.volume);
+      return [Number.isFinite(volume) && volume > Number(volumeLimit[1])
+        ? `${item}（本票${volume}方，超出分泡条件）` : item];
+    }
+    if (!cargoAssertion.test(item)) return [item];
     const topics = cargoSubjects.filter(([, pattern]) => pattern.test(item)).map(([topic]) => topic);
     // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
-    return topics.length ? topics.some(topic => requested.has(topic)) : false;
+    return topics.length && topics.some(topic => requested.has(topic)) ? [item] : [];
   });
 }
 

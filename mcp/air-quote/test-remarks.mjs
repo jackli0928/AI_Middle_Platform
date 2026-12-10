@@ -22,9 +22,11 @@ const lhRemark = '能接第二部分锂电，第一部分单询，含有锂电�
 const inquiry = { all_content: 'PVG-LEJ,49PLT/400 KGS/5.13 CBM', volume: 5.13, packing: '托盘' };
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks(poRemark), inquiry), ['55分泡']);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks(poPalletRemark), inquiry), ['55分泡']);
-assert.deepEqual(visibleRemarkDisplay(interpretRemarks(lhRemark), inquiry), []);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks(lhRemark), inquiry),
+  ['5方以内，55分泡（本票5.13方，超出分泡条件）']);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks(lhRemark), { ...inquiry, volume: 5 }), ['5方以内，55分泡']);
-assert.deepEqual(visibleRemarkDisplay(interpretRemarks('5方以内，55分泡'), inquiry), []);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('5方以内，55分泡'), inquiry),
+  ['5方以内，55分泡（本票5.13方，超出分泡条件）']);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('5方以内，55分泡'), { ...inquiry, volume: 5 }), ['5方以内，55分泡']);
 assert.equal(remarkApplicability(piCargo, interpretRemarks('仅限966、967、969、970第二部分锂电')), 'confirmed');
 assert.deepEqual(interpretRemarks('55分泡 托盘+1').display, ['55分泡']);
@@ -112,6 +114,18 @@ for (const [id, grossWeight, transferFee, minFee] of [[11, 500, '3', '1500'],
       volume: 2, all_content: 'PVG-DOH 2件500kg2方', snapshot_quotes: [{ ...quotes[0],
         transfer_fee: transferFee, min_fee: minFee }], snapshot_expiry_date: '2026-12-11' },
   } }) + '\n');
+child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: {
+  name: 'filter_air_quote_result', arguments: { origin: 'PVG', destination: 'LEJ', piece: 49,
+    gross_weight: 400, volume: 5.13, packing: '托盘', all_content: inquiry.all_content,
+    snapshot_quotes: [
+      { company_code: 'PO', line: 'PVG-LEJ', price: '38.00', price_unit: 'CNY/KG',
+        weight_grade: '+500', fees_remarks: poRemark },
+      { company_code: 'PO', line: 'PVG-LEJ', price: '39.00', price_unit: 'CNY/KG',
+        weight_grade: '+500', fees_remarks: poPalletRemark },
+      { company_code: 'LH', line: 'PVG-FRA-LEJ', price: '39.00', price_unit: 'CNY/KG',
+        weight_grade: '+500', fees_remarks: lhRemark },
+    ], snapshot_expiry_date: '2026-12-12' },
+} }) + '\n');
 child.stdin.end();
 await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 const responses = output.trim().split('\n').map(line => JSON.parse(line));
@@ -144,4 +158,7 @@ assert.match(data(12).customerReply, /53\.50CNY\/KG/);
 assert.doesNotMatch(data(12).customerReply, /MIN 1500/);
 assert.match(data(13).customerReply, /50\.50CNY\/KG/);
 assert.doesNotMatch(data(13).customerReply, /MIN 1500|CNY\/KG\+0/);
+assert.match(data(14).customerReply, /方案 1｜PO[^\n]*备注：55分泡/);
+assert.match(data(14).customerReply, /PVG-FRA-LEJ[^\n]*备注：5方以内，55分泡（本票5\.13方，超出分泡条件）/);
+assert.doesNotMatch(data(14).customerReply, /可接第二部分锂电|850\/票检查费|650\/票检查费/);
 console.log('Remark display, applicability and final-price checks passed.');
