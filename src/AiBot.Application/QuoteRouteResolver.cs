@@ -35,6 +35,16 @@ public static class QuoteRouteResolver
         @"(?<![A-Za-z])(?<first>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?<separator>\s*(?:[/／,，、]|或者|或|和|与|及)?\s*)(?<second>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?![A-Za-z])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // Cities explicitly listed as origins in an inquiry ("看下广深，跟北京，重庆等地最好的价格仓位").
+    // Values may contain multiple airports; "等地" itself adds nothing.
+    private static readonly Dictionary<string, string> ListedOriginAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["广深"] = "SZX,CAN", ["深圳"] = "SZX", ["广州"] = "CAN",
+        ["北京"] = "PEK,PKX", ["重庆"] = "CKG", ["上海"] = "PVG,SHA",
+        ["成都"] = "CTU", ["杭州"] = "HGH", ["南京"] = "NKG", ["西安"] = "XIY",
+        ["武汉"] = "WUH", ["厦门"] = "XMN", ["青岛"] = "TAO", ["郑州"] = "CGO",
+    };
+
     public static string? ParseAlternativeOrigins(string content)
     {
         foreach (Match pair in AlternativeOriginPair.Matches(content))
@@ -55,6 +65,31 @@ public static class QuoteRouteResolver
             if (prefix || suffix && (explicitChoice || both || adjacent)) return "SZX,CAN";
         }
         return null;
+    }
+
+    public static string? ParseListedOrigins(string content)
+    {
+        if (!Regex.IsMatch(content, @"价格|仓位|舱位|运价|运费|报价|查价")) return null;
+        var airport = StandaloneAirport.Matches(content).Cast<Match>()
+            .FirstOrDefault(x => !NonAirportTokens.Contains(x.Groups["code"].Value)
+                && !KnownPieceUnit.IsMatch(x.Groups["code"].Value));
+        if (airport is null) return null;
+        var afterDestination = airport.Index + airport.Length;
+        var codes = new List<string>();
+        foreach (var (city, airports) in ListedOriginAliases)
+        {
+            if (!Regex.IsMatch(content, Regex.Escape(city))) continue;
+            foreach (Match hit in Regex.Matches(content, Regex.Escape(city)))
+            {
+                if (hit.Index < afterDestination) continue;
+                var before = content[..hit.Index];
+                if (Regex.IsMatch(before, @"(?:到|至|飞往|飞到|发往|发到|货在|货物在|货位于)\s*$")) continue;
+                codes.AddRange(airports.Split(','));
+                break;
+            }
+        }
+        var distinct = codes.Distinct(StringComparer.Ordinal).ToArray();
+        return distinct.Length > 1 ? string.Join(',', distinct) : null;
     }
 
     public static QuoteRoute Parse(string content)

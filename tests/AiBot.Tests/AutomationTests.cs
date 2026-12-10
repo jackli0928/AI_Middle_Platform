@@ -504,6 +504,16 @@ internal static class AutomationTests
             && deliveredStep.Calls[0]["origin"].Equals("SZX,CAN")
             && deliveredStep.Calls[0]["destination"].Equals("ORD"),
             "货交深圳广州的实际询价按双起运地查价，不再发空起运地");
+        const string multiCityInquiry = "17 cartons/364 Kgs/1.5 CBM MAD\n看下广深，跟北京，重庆等地最好的价格仓位";
+        var multiCityStep = QuoteDialogue.Apply(new QuoteDialogueState(), multiCityInquiry, new Dictionary<string, object>());
+        check(multiCityStep.Ready && multiCityStep.Calls.Count == 1
+            && multiCityStep.Calls[0]["origin"].Equals("SZX,CAN,PEK,PKX,CKG")
+            && multiCityStep.Calls[0]["destination"].Equals("MAD"),
+            "广深+北京+重庆列举按五机场起运地查价，等地不额外扩展");
+        check(QuoteRouteResolver.ParseListedOrigins("SZX-ORD 看看价格") is null
+            && QuoteRouteResolver.ParseListedOrigins("看下PEK到重庆的价格") is null
+            && QuoteRouteResolver.ParseListedOrigins("货在深圳看下MAD价格") is null,
+            "机场码在前、目的地城市在后或货在仓库时不误判列举起运地");
         const string singaporeRequest = "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费";
         const string singaporeCargo = "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号";
         var singaporeFirst = QuoteDialogue.Apply(new QuoteDialogueState(), singaporeRequest, new Dictionary<string, object>());

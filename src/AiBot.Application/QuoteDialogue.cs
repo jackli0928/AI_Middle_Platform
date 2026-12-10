@@ -271,6 +271,7 @@ public static class QuoteDialogue
             patch["origin"] = string.Join(',', Regex.Split(airportList[0].Groups["list"].Value, @"\s*[,，/／、]\s*")
                 .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal));
         else if (QuoteRouteResolver.ParseAlternativeOrigins(message) is { } alternatives) patch["origin"] = alternatives;
+        else if (QuoteRouteResolver.ParseListedOrigins(message) is { } listedOrigins) patch["origin"] = listedOrigins;
         else if (!(patch.TryGetValue("origin", out var existingOriginPatch)
             && existingOriginPatch is string { } existingOriginCodes && existingOriginCodes.Contains(',')))
         {
