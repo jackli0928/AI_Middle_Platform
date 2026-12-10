@@ -6,11 +6,12 @@ namespace AiBot.Application;
 public sealed record SavedQuoteSelection(
     IReadOnlyList<string> IncludeAirlines, IReadOnlyList<string> ExcludeAirlines,
     IReadOnlyList<string> IncludeOrigins, IReadOnlyList<string> IncludeDestinations,
-    IReadOnlyList<string> IncludeRoutes, bool LowestOnly, bool BaseRateOnly, string Ambiguity)
+    IReadOnlyList<string> IncludeRoutes, bool LowestOnly, bool BaseRateOnly, int? PlanLimit, string Ambiguity)
 {
+    // PlanLimit: null = not specified (MCP default 3), 0 = all plans, >0 = explicit count.
     public bool Active => IncludeAirlines.Count > 0 || ExcludeAirlines.Count > 0
         || IncludeOrigins.Count > 0 || IncludeDestinations.Count > 0 || IncludeRoutes.Count > 0
-        || LowestOnly || BaseRateOnly;
+        || LowestOnly || BaseRateOnly || PlanLimit.HasValue;
 
     public IReadOnlyList<string> MissingAirlines(string snapshotJson)
     {
@@ -109,9 +110,23 @@ public sealed record SavedQuoteSelection(
         }
         var lowest = ReadFlag("lowestOnly", "lowestEvidence");
         var baseRate = ReadFlag("baseRateOnly", "baseRateEvidence");
+        int? ReadPlanLimit()
+        {
+            if (!root.TryGetProperty("plan_limit", out var limit)
+                || limit.ValueKind is not (JsonValueKind.Number or JsonValueKind.Null)) return null;
+            if (limit.ValueKind == JsonValueKind.Null) return null;
+            if (!limit.TryGetInt32(out var count) || count is < 0 or > 100)
+                throw new JsonException("方案数量超出 0–100 范围。");
+            if (!root.TryGetProperty("planLimitEvidence", out var evidence) || evidence.ValueKind != JsonValueKind.String
+                || evidence.GetString() is not { Length: > 0 and <= 80 } phrase
+                || !message.Contains(phrase, StringComparison.OrdinalIgnoreCase))
+                throw new JsonException("方案数量缺少当前消息依据。");
+            return count;
+        }
+        var planLimit = ReadPlanLimit();
         var ambiguity = root.TryGetProperty("ambiguity", out var unclear) && unclear.ValueKind == JsonValueKind.String
             ? unclear.GetString() ?? "" : "";
         if (ambiguity.Length > 120) throw new JsonException("筛选歧义格式无效。");
-        return new(include, exclude, origins, destinations, routes, lowest, baseRate, ambiguity);
+        return new(include, exclude, origins, destinations, routes, lowest, baseRate, planLimit, ambiguity);
     }
 }

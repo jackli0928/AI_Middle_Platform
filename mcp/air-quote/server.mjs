@@ -78,7 +78,10 @@ const filterTool = {
         includeOrigins: { type: 'array', items: { type: 'string' } },
         includeDestinations: { type: 'array', items: { type: 'string' } },
         includeRoutes: { type: 'array', items: { type: 'string' } },
-        lowestOnly: { type: 'boolean' } }, additionalProperties: false } },
+        lowestOnly: { type: 'boolean' },
+        plan_limit: { type: 'integer', minimum: 0, maximum: 100,
+          description: '每个起运地展示的方案数量；0=全部，1=最低价，N=前N个，缺省=3。' } },
+      additionalProperties: false } },
     required: [...required, 'snapshot_quotes'], additionalProperties: false },
 };
 
@@ -404,8 +407,11 @@ function filterByCurrency(quotes, currency) {
 function validateSnapshotFilter(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !['includeAirlines', 'excludeAirlines', 'includeOrigins',
-      'includeDestinations', 'includeRoutes', 'lowestOnly'].includes(key)))
+      'includeDestinations', 'includeRoutes', 'lowestOnly', 'plan_limit'].includes(key)))
     throw new Error('原始报价筛选条件无效。');
+  if (value.plan_limit != null && (!Number.isInteger(value.plan_limit)
+    || value.plan_limit < 0 || value.plan_limit > 100))
+    throw new Error('方案数量超出范围。');
   const codes = (key, pattern) => {
     const list = value[key] ?? [];
     if (!Array.isArray(list) || list.length > 20 || list.some(code =>
@@ -421,8 +427,11 @@ function validateSnapshotFilter(value) {
   if (includeAirlines.some(code => excludeAirlines.includes(code))
     || value.lowestOnly != null && typeof value.lowestOnly !== 'boolean')
     throw new Error('原始报价筛选条件冲突。');
+  const lowestOnly = value.lowestOnly === true;
+  // lowestOnly is the legacy alias for a single plan; explicit plan_limit wins.
+  const planLimit = value.plan_limit != null ? value.plan_limit : (lowestOnly ? 1 : 3);
   return { includeAirlines, excludeAirlines, includeOrigins, includeDestinations,
-    includeRoutes, lowestOnly: value.lowestOnly === true };
+    includeRoutes, lowestOnly, planLimit };
 }
 
 function filterSnapshotQuotes(quotes, filter) {
@@ -482,12 +491,13 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   if ((requirement.active || body.cargo_type === '温控') && !applicable.length)
     return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
       quotes: rawQuotes, ...extra });
-  if (snapshotFilter?.lowestOnly && new Set(applicable.filter(quote => displayText(quote?.price)
+  if ((snapshotFilter?.planLimit === 1 || snapshotFilter?.lowestOnly)
+    && new Set(applicable.filter(quote => displayText(quote?.price)
     && Number.isFinite(Number(quote.price))).map(quote =>
     quotePriceUnit(quote).replace(/\s+/g, '').toUpperCase())).size > 1)
     return result({ status: 'no_quotes', customerReply: '本次报价包含不同价格单位，无法直接比较最低价；请指定要比较的币种和计价单位。',
       quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
-  const customerReply = formatQuoteReply(body, applicable, expiry, snapshotFilter?.lowestOnly);
+  const customerReply = formatQuoteReply(body, applicable, expiry, snapshotFilter?.planLimit ?? 3);
   if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
   if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
   return result({ status: 'quoted', customerReply, quotes: rawQuotes,
@@ -514,7 +524,7 @@ function filterSavedQuote(args) {
   }
 }
 
-function selectPlans(plans, requestedFlightType) {
+function selectPlans(plans, requestedFlightType, limit = 3) {
   const unitOrder = new Map();
   for (const { unit } of plans) {
     if (!unitOrder.has(unit)) unitOrder.set(unit, unitOrder.size);
@@ -524,7 +534,8 @@ function selectPlans(plans, requestedFlightType) {
     Number(b.availability) - Number(a.availability) || comparePrice(a, b));
 
   const selected = new Set();
-  if (!requestedFlightType && !ranked[0].availability) {
+  // Keep one direct + one connecting plan only when there is room for more than one.
+  if (limit !== 1 && !requestedFlightType && !ranked[0].availability) {
     const direct = ranked.find(plan => plan.type === '直飞');
     const connecting = ranked.find(plan => plan.type === '转飞');
     if (direct && connecting) {
@@ -533,7 +544,7 @@ function selectPlans(plans, requestedFlightType) {
     }
   }
   for (const plan of ranked) {
-    if (selected.size === 3) break;
+    if (limit > 0 && selected.size >= limit) break;
     selected.add(plan);
   }
   return ranked.filter(plan => selected.has(plan)).sort(comparePrice);
@@ -553,7 +564,7 @@ function formatPlan({ label, rows }, index) {
   return [title, ...details].join('  \n');
 }
 
-function formatQuoteReply(body, quotes, fallbackExpiryDate, lowestOnly = false) {
+function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
   const plans = new Map();
   const ratio = body.gross_weight / body.volume;
   const chargeableWeight = Math.max(body.gross_weight, Number((body.volume * 167).toPrecision(15)));
@@ -606,8 +617,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, lowestOnly = false) 
   const density = Math.ceil(ratio);
   const cargo = `货物：${body.piece} 件 · ${body.gross_weight} kg · ${body.volume} m³ · 计费重 ${chargeableWeight} kg  比重 1:${density}`;
   const blocks = Array.from(plansByOrigin, ([originCode, group]) => {
-    const selectedPlans = selectPlans(group, body.server_type);
-    const displayedPlans = lowestOnly ? selectedPlans.slice(0, 1) : selectedPlans;
+    const displayedPlans = selectPlans(group, body.server_type, planLimit);
     const destinationCodes = new Set(displayedPlans
       .filter(plan => plan.stops.length > 1)
       .map(plan => airportCode(plan.stops.at(-1))).filter(Boolean));
