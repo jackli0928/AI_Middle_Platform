@@ -62,11 +62,18 @@ const tool = {
 };
 const filterTool = {
   name: 'filter_air_quote_result',
-  description: '仅对本会话已保存的报价原始结果按中转点重新筛选和排版，不调用上游报价 API，不产生新的实时价格。',
+  description: '仅对本会话已保存的上游原始报价按条件重新筛选和排版，不调用上游报价 API，不产生新的实时价格。',
   annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: { type: 'object', properties: { ...properties,
     snapshot_quotes: { type: 'array', description: '已保存的本票上游原始报价，仅用于本地重筛选。' },
-    snapshot_expiry_date: { type: 'string', description: '原报价查询时的默认失效日期 yyyy-MM-dd。' } },
+    snapshot_expiry_date: { type: 'string', description: '原报价查询时的默认失效日期 yyyy-MM-dd。' },
+    snapshot_filter: { type: 'object', description: '仅对原始报价逐行筛选，不发送到上游 API。',
+      properties: { includeAirlines: { type: 'array', items: { type: 'string' } },
+        excludeAirlines: { type: 'array', items: { type: 'string' } },
+        includeOrigins: { type: 'array', items: { type: 'string' } },
+        includeDestinations: { type: 'array', items: { type: 'string' } },
+        includeRoutes: { type: 'array', items: { type: 'string' } },
+        lowestOnly: { type: 'boolean' } }, additionalProperties: false } },
     required: [...required, 'snapshot_quotes'], additionalProperties: false },
 };
 
@@ -321,15 +328,57 @@ function filterByTransit(quotes, filter, body) {
     matched: matched.length, unknownRoutes } };
 }
 
+function validateSnapshotFilter(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !['includeAirlines', 'excludeAirlines', 'includeOrigins',
+      'includeDestinations', 'includeRoutes', 'lowestOnly'].includes(key)))
+    throw new Error('原始报价筛选条件无效。');
+  const codes = (key, pattern) => {
+    const list = value[key] ?? [];
+    if (!Array.isArray(list) || list.length > 20 || list.some(code =>
+      typeof code !== 'string' || !pattern.test(code)))
+      throw new Error('原始报价筛选代码无效。');
+    return [...new Set(list.map(code => code.toUpperCase()))];
+  };
+  const includeAirlines = codes('includeAirlines', /^[A-Za-z0-9]{2}$/);
+  const excludeAirlines = codes('excludeAirlines', /^[A-Za-z0-9]{2}$/);
+  const includeOrigins = codes('includeOrigins', /^[A-Za-z]{3}$/);
+  const includeDestinations = codes('includeDestinations', /^[A-Za-z]{3}$/);
+  const includeRoutes = codes('includeRoutes', /^[A-Za-z]{3}(?:-[A-Za-z]{3}){1,7}$/);
+  if (includeAirlines.some(code => excludeAirlines.includes(code))
+    || value.lowestOnly != null && typeof value.lowestOnly !== 'boolean')
+    throw new Error('原始报价筛选条件冲突。');
+  return { includeAirlines, excludeAirlines, includeOrigins, includeDestinations,
+    includeRoutes, lowestOnly: value.lowestOnly === true };
+}
+
+function filterSnapshotQuotes(quotes, filter) {
+  if (!filter) return quotes;
+  return quotes.filter(quote => {
+    const carrier = displayText(quote?.company_code).toUpperCase();
+    const route = displayText(quote?.line).toUpperCase().replace(/\s*(?:->|[–—→-])\s*/gu, '-');
+    const stops = route.split('-');
+    return (!filter.includeAirlines.length || filter.includeAirlines.includes(carrier))
+      && !filter.excludeAirlines.includes(carrier)
+      && (!filter.includeOrigins.length || filter.includeOrigins.includes(stops[0]))
+      && (!filter.includeDestinations.length || filter.includeDestinations.includes(stops.at(-1)))
+      && (!filter.includeRoutes.length || filter.includeRoutes.includes(route));
+  });
+}
+
 function noTransitMatchReply(filter) {
   const wanted = filter.include.length ? `仅保留经 ${filter.include.join(' / ')} 的方案` : '';
   const avoided = filter.exclude.length ? `排除经 ${filter.exclude.join(' / ')} 的方案` : '';
   return `上游已返回报价，但没有可确认符合中转点要求的方案（${[wanted, avoided].filter(Boolean).join('；')}）。可调整条件后重新询价；本次未展示不符合或航程不明确的报价。`;
 }
 
-function renderResult(body, rawQuotes, expiry, requestParameters) {
-  const filtered = filterByTransit(rawQuotes, body.transit_filter, body);
+function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter) {
+  const selected = filterSnapshotQuotes(rawQuotes, snapshotFilter);
+  const filtered = filterByTransit(selected, body.transit_filter, body);
   const extra = requestParameters ? { requestParameters } : {};
+  if (snapshotFilter && !selected.length)
+    return result({ status: 'no_quotes', customerReply: '本次报价 API 返回的原始结果中没有符合筛选条件的价格。',
+      quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
   if (body.transit_filter && filtered.quotes.length === 0)
     return result({ status: 'no_quotes', customerReply: noTransitMatchReply(body.transit_filter),
       quotes: rawQuotes, localFilter: filtered.stats, ...extra });
@@ -352,7 +401,12 @@ function renderResult(body, rawQuotes, expiry, requestParameters) {
   if ((requirement.active || body.cargo_type === '温控') && !applicable.length)
     return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
       quotes: rawQuotes, ...extra });
-  const customerReply = formatQuoteReply(body, applicable, expiry);
+  if (snapshotFilter?.lowestOnly && new Set(applicable.filter(quote => displayText(quote?.price)
+    && Number.isFinite(Number(quote.price))).map(quote =>
+    quotePriceUnit(quote).replace(/\s+/g, '').toUpperCase())).size > 1)
+    return result({ status: 'no_quotes', customerReply: '本次报价包含不同价格单位，无法直接比较最低价；请指定要比较的币种和计价单位。',
+      quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
+  const customerReply = formatQuoteReply(body, applicable, expiry, snapshotFilter?.lowestOnly);
   if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
   if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
   return result({ status: 'quoted', customerReply, quotes: rawQuotes,
@@ -366,12 +420,14 @@ function filterSavedQuote(args) {
     || JSON.stringify(args.snapshot_quotes).length > 131072
     || args.snapshot_quotes.some(row => !row || typeof row !== 'object' || Array.isArray(row)))
     return result({ status: 'invalid_arguments', message: '已保存的报价结果不可用。' }, true);
-  const { snapshot_quotes: rawQuotes, snapshot_expiry_date: expiry, ...quoteArgs } = args;
+  const { snapshot_quotes: rawQuotes, snapshot_expiry_date: expiry,
+    snapshot_filter: selection, ...quoteArgs } = args;
   try {
     const body = validate(quoteArgs);
     if (expiry != null && (typeof expiry !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expiry)))
       throw new Error('原报价失效日期无效。');
-    return renderResult(body, rawQuotes, expiry ?? defaultExpiryDate(new Date()));
+    return renderResult(body, rawQuotes, expiry ?? defaultExpiryDate(new Date()),
+      undefined, selection == null ? null : validateSnapshotFilter(selection));
   } catch (error) {
     return result({ status: 'invalid_arguments', message: error.message }, true);
   }
@@ -416,7 +472,7 @@ function formatPlan({ label, rows }, index) {
   return [title, ...details].join('  \n');
 }
 
-function formatQuoteReply(body, quotes, fallbackExpiryDate) {
+function formatQuoteReply(body, quotes, fallbackExpiryDate, lowestOnly = false) {
   const plans = new Map();
   const ratio = body.gross_weight / body.volume;
   const chargeableWeight = Math.max(body.gross_weight, Number((body.volume * 167).toPrecision(15)));
@@ -468,7 +524,8 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate) {
   const density = Math.ceil(ratio);
   const cargo = `货物：${body.piece} 件 · ${body.gross_weight} kg · ${body.volume} m³ · 计费重 ${chargeableWeight} kg  比重 1:${density}`;
   const blocks = Array.from(plansByOrigin, ([originCode, group]) => {
-    const displayedPlans = selectPlans(group, body.server_type);
+    const selectedPlans = selectPlans(group, body.server_type);
+    const displayedPlans = lowestOnly ? selectedPlans.slice(0, 1) : selectedPlans;
     const destinationCodes = new Set(displayedPlans
       .filter(plan => plan.stops.length > 1)
       .map(plan => airportCode(plan.stops.at(-1))).filter(Boolean));

@@ -39,12 +39,20 @@ internal static class PostgresTests
         {
             await using var db = new BotDbContext(options); await db.Database.MigrateAsync();
             check((await db.Database.GetAppliedMigrationsAsync()).SequenceEqual(db.Database.GetMigrations()), "真实 PostgreSQL 空库完整应用全部迁移");
-            check(await db.AirlineSizeRules.CountAsync() == 35
-                && await db.AirlineSizeRules.CountAsync(x => x.Verified && x.LimitType == "door") == 30
+            check(await db.AirlineSizeRules.CountAsync() == 41
+                && await db.AirlineSizeRules.CountAsync(x => x.Verified && x.LimitType == "door") == 36
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "widebody_passenger") == 5
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "narrowbody_passenger") == 6
                 && await db.AirlineSizeRules.AllAsync(x => x.LimitType == "door"),
                 "航司尺寸库按机型类别预置官方舱门参考资料，且不误标为单件装载上限");
+            var czDoorReferences = await db.AirlineSizeRules.Where(x => x.AirlineCode == "CZ").ToListAsync();
+            check(czDoorReferences.Count == 6
+                && czDoorReferences.Count(x => x.AircraftCategory == "widebody_passenger") == 4
+                && czDoorReferences.Count(x => x.AircraftCategory == "narrowbody_passenger") == 2
+                && czDoorReferences.All(x => x.Verified && x.LimitType == "door"
+                    && x.SourceUrl.Length > 0 && x.SourceNote.Contains("不是单件可收运上限")
+                    && x.FlightNumber.Length == 0),
+                "CZ 六种机型的官方舱门参考资料保留来源及限制性质，不冒充具体航班可收运上限");
             var sizeRule = new AirlineSizeRule();
             sizeRule.Update("KE", "B777F", "ICN", "FRA", "KE905", "主舱", "loadable",
                 300, 200, 160, 1000, false, "", "测试核实记录", null, null, true, true, "freighter");
@@ -674,6 +682,8 @@ internal static class PostgresTests
                         "真实英文航线询价不要求货好时间，直接调用报价 MCP");
                     fakeAi.GenerateForPrompt = (_, prompt, message) => prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
                         ? "{\"route\":\"quote\",\"evidence\":\"报价看下\"}"
+                        : prompt.StartsWith("只复核当前消息", StringComparison.Ordinal)
+                            ? "{\"relation\":\"new_quote\",\"evidence\":\"目的地 IST\"}"
                         : message.Contains("总件数4个木箱", StringComparison.Ordinal)
                             ? "{\"fields\":{\"origin\":{\"value\":\"URC\",\"evidence\":\"urc 直飞ist\"},\"piece\":{\"value\":4,\"evidence\":\"总件数4个木箱\",\"unit_kind\":\"box\"}}}"
                             : message.Contains("4个木箱", StringComparison.Ordinal)
@@ -700,7 +710,7 @@ internal static class PostgresTests
                         && flightReadyReply.Mode == "quote" && flightReadyReply.ReplyContent.Contains("总体积")
                         && !flightReadyReply.ReplyContent.Contains("货好时间")
                         && quoteStub.Arguments.Count == callsBeforeIncompleteFlight,
-                        "模型识别的待补报价草稿接收货好日期追问，只追问缺少的总体积");
+                        $"模型识别的待补报价草稿接收货好日期追问，只追问缺少的总体积 (first={incompleteFlight.Mode}:{incompleteFlight.ReplyContent}, second={flightReadyReply.Mode}:{flightReadyReply.ReplyContent}, calls={quoteStub.Arguments.Count - callsBeforeIncompleteFlight})");
                     fakeAi.GenerateForPrompt = null;
                     fakeAi.GenerateForPrompt = (_, prompt, _) => prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
                         ? "{\"route\":\"quote\",\"evidence\":\"有方案吗\"}"
@@ -747,6 +757,42 @@ internal static class PostgresTests
                         && revisedFilter.GetProperty("include")[0].GetString() == "DOH"
                         && revisedFilter.GetProperty("exclude")[0].GetString() == "TPE",
                         "连续结果追问基于上次已筛选快照追加限制，仍不重新查价");
+                    quoteStub.Quotes = JsonSerializer.SerializeToElement(new[] {
+                        new { company_code = "PO", line = "PVG-LEJ-FRA", price = "39" },
+                        new { company_code = "EK", line = "PVG-DXB-FRA", price = "41" },
+                        new { company_code = "QR", line = "PVG-DOH-FRA", price = "42" },
+                        new { company_code = "LH", line = "PVG-FRA", price = "43" } });
+                    fakeAi.GenerateForPrompt = (_, prompt, input) =>
+                        prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
+                            ? "{\"route\":\"quote\",\"evidence\":\"看看\"}"
+                        : prompt.StartsWith("只复核当前消息", StringComparison.Ordinal)
+                            ? "{\"relation\":\"result\",\"evidence\":\"看看\"}"
+                        : prompt.StartsWith("只判断当前信息问题", StringComparison.Ordinal)
+                            ? "{\"resultIndex\":0,\"needsWeb\":false,\"filtersExistingResult\":true,\"filterKind\":\"selection\",\"evidence\":\"看看\"}"
+                        : prompt.StartsWith("只提取当前消息对已返回报价 API", StringComparison.Ordinal)
+                            ? "{\"includeAirlines\":[{\"code\":\"LH\",\"evidence\":\"汉莎 LH\"},{\"code\":\"CV\",\"evidence\":\"卢森堡货航 CV\"},{\"code\":\"AF\",\"evidence\":\"法荷航 AF/KL\"},{\"code\":\"KL\",\"evidence\":\"法荷航 AF/KL\"}],\"excludeAirlines\":[],\"lowestOnly\":false,\"baseRateOnly\":false,\"ambiguity\":\"\"}"
+                        : "{\"fields\":{}}";
+                    var selectionSource = await SingaporeTurn("selection-source",
+                        "PVG-FRA 49件289kg2.13方，请报价", "selection-user");
+                    var callsBeforeSelection = quoteStub.Arguments.Count;
+                    var selectionResult = await SingaporeTurn("selection-followup",
+                        "看看汉莎 LH、卢森堡货航 CV、法荷航 AF/KL 方案", "selection-user");
+                    var selectionArgs = quoteStub.FilterArguments.Last();
+                    check(selectionSource.Mode == "quote" && selectionResult.Mode == "ai"
+                        && selectionResult.ReferencedResultId is not null
+                        && selectionResult.ReplyContent.Contains("未重新查询实时价格")
+                        && selectionResult.ReplyContent.Contains("CV")
+                        && quoteStub.Arguments.Count == callsBeforeSelection
+                        && selectionArgs.GetProperty("snapshot_quotes").GetArrayLength() == 4
+                        && selectionArgs.GetProperty("snapshot_filter").GetProperty("includeAirlines")
+                            .EnumerateArray().Select(x => x.GetString()).SequenceEqual(["LH", "CV", "AF", "KL"]),
+                        "灵活航司追问即使首次被模型误判询价，也从 API 原始报价筛选且不重复调用上游");
+                    fakeAi.GenerateForPrompt = (_, prompt, _) => prompt.StartsWith("只判断当前消息", StringComparison.Ordinal)
+                        ? "{\"route\":\"chat\"}" : "这是普通话题。";
+                    var unrelated = await SingaporeTurn("selection-unrelated", "周末聊聊电影", "selection-user");
+                    check(unrelated.Mode == "ai" && unrelated.ReferencedResultId is null
+                        && quoteStub.Arguments.Count == callsBeforeSelection,
+                        "存在旧报价时普通话题不被误当成二次筛选或新询价");
                     quoteStub.Quotes = null;
                     fakeAi.GenerateForPrompt = null;
                 }

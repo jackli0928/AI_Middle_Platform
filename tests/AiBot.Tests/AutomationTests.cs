@@ -270,6 +270,33 @@ internal static class AutomationTests
             && !InformationContextDecision.MatchesExplicitCodes("BR 的 TPE-SIN续程是什么机型？", "方案 CI SZX-TPE-SIN")
             && InformationContextDecision.MatchesExplicitCodes("这条航线是什么机型？", "方案 BR SZX-TPE-SIN"),
             "明确航司和航线代码时拒绝模型关联不匹配的旧结果");
+        var savedSelection = SavedQuoteSelection.Parse(
+            "{\"includeAirlines\":[{\"code\":\"LH\",\"evidence\":\"汉莎 LH\"},{\"code\":\"CV\",\"evidence\":\"卢森堡货航 CV\"}],\"excludeAirlines\":[],\"lowestOnly\":false,\"baseRateOnly\":false,\"ambiguity\":\"\"}",
+            "看看汉莎 LH、卢森堡货航 CV 方案");
+        check(savedSelection.Active && savedSelection.IncludeAirlines.SequenceEqual(["LH", "CV"])
+            && savedSelection.MissingAirlines("[{\"response\":{\"quotes\":[{\"company_code\":\"LH\"}]}}]")
+                .SequenceEqual(["CV"]),
+            "二次筛选保留原文航司依据，并区分原始 API 中缺失的航司");
+        var routeSelection = SavedQuoteSelection.Parse(
+            "{\"includeAirlines\":[],\"excludeAirlines\":[],\"includeOrigins\":[],\"includeDestinations\":[{\"code\":\"FRA\",\"evidence\":\"FRA\"}],\"includeRoutes\":[{\"code\":\"PVG-LEJ-FRA\",\"evidence\":\"PVG-LEJ-FRA\"}],\"lowestOnly\":false,\"baseRateOnly\":false}",
+            "只看 FRA 的 PVG-LEJ-FRA 线路");
+        check(routeSelection.Active && routeSelection.IncludeDestinations.SequenceEqual(["FRA"])
+            && routeSelection.IncludeRoutes.SequenceEqual(["PVG-LEJ-FRA"]),
+            "目的地和完整航程筛选只接受当前消息中的证据");
+        const string ambiguousWeightInquiry = "深圳或广州到新加坡，3托盘，600-750KG左右，5.63cbm，按当前价格查询";
+        var ambiguousWeightFields = QuoteInquiryParser.Parse(ambiguousWeightInquiry);
+        check(QuoteIntent.IsExecutionRequest(ambiguousWeightInquiry)
+            && ambiguousWeightFields.ContainsKey("destination")
+            && new[] { "piece", "gross_weight", "volume" }.Count(ambiguousWeightFields.ContainsKey) >= 2,
+            "有独立航线和货物数据的重量区间询价继续进入报价澄清流程");
+        try
+        {
+            SavedQuoteSelection.Parse(
+                "{\"includeAirlines\":[{\"code\":\"CV\",\"evidence\":\"汉莎 LH\"}],\"excludeAirlines\":[],\"lowestOnly\":false,\"baseRateOnly\":false}",
+                "看看汉莎 LH 方案");
+            check(false, "不得把用户提供的 LH 映射成 CV");
+        }
+        catch (JsonException) { check(true, "明确航司代码与模型映射不符时拒绝筛选"); }
         var pendingTicket = QuoteDialogue.Apply(new QuoteDialogueState(), "MXP数据增加到3pallets/808kgs/2.6cbm", new Dictionary<string, object>());
         pendingTicket.State.AwaitingTicketChoice = true;
         check(pendingTicket.Ready && ConversationRoute.IsAmendment("MXP数据增加到3pallets/808kgs/2.6cbm")
