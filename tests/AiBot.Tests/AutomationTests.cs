@@ -682,6 +682,41 @@ internal static class AutomationTests
         check(!conflictingKinds.Ready && conflictingKinds.Question!.Contains("多种货型")
             && !conflictingKinds.State.Fields.ContainsKey("cargo_type"),
             "多种同时存在的货型不压成单个 MCP cargo_type");
+        var ecigInquiry = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "CAN-LHR,2PLT，350KG，1.5CBM， 电子烟", new Dictionary<string, object>());
+        check(!ecigInquiry.Ready && ecigInquiry.Calls.Count == 0
+            && ecigInquiry.Question!.Contains("电子烟") && ecigInquiry.Question.Contains("带电")
+            && ecigInquiry.Question.Contains("不带电") && ecigInquiry.Question.Contains("仅查基础运价")
+            && !ecigInquiry.State.Fields.ContainsKey("cargo_type")
+            && ecigInquiry.State.AwaitingEcigChoice,
+            "电子烟含电与否影响货型，先追问不静默按空货型询价");
+        var ecigPowered = QuoteDialogue.Apply(ecigInquiry.State, "带电", new Dictionary<string, object>());
+        check(ecigPowered.Ready && ecigPowered.Calls[0]["cargo_type"].Equals("带电")
+            && !ecigPowered.State.AwaitingEcigChoice
+            && !ecigPowered.State.CargoConditions.Any(x => x.Key == "ecig")
+            && !ecigPowered.Calls[0].ContainsKey("cargo_filter"),
+            "电子烟确认带电后按带电货询价，锂电细类不触发 Section 追问");
+        var ecigUnpowered = QuoteDialogue.Apply(
+            QuoteDialogue.Apply(new QuoteDialogueState(), "CAN-LHR,2PLT，350KG，1.5CBM， 电子烟", new Dictionary<string, object>()).State,
+            "不带电", new Dictionary<string, object>());
+        check(ecigUnpowered.Ready && ecigUnpowered.Calls[0]["cargo_type"].Equals("普货")
+            && !ecigUnpowered.State.AwaitingEcigChoice
+            && !ecigUnpowered.State.CargoConditions.Any(x => x.Key == "ecig"),
+            "电子烟确认不带电后按普货询价");
+        var ecigBaseRate = QuoteDialogue.Apply(
+            QuoteDialogue.Apply(new QuoteDialogueState(), "CAN-LHR,2PLT，350KG，1.5CBM， 电子烟", new Dictionary<string, object>()).State,
+            "仅查基础运价", new Dictionary<string, object>());
+        check(ecigBaseRate.Ready && !ecigBaseRate.Calls[0].ContainsKey("cargo_type")
+            && ecigBaseRate.Calls[0]["base_rate_only"].Equals(true),
+            "电子烟无法确认时可退回基础参考价，不伪造货型");
+        var ecigDirectPowered = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "CAN-LHR,2PLT，350KG，1.5CBM， 电子烟 含电池", new Dictionary<string, object>());
+        check(ecigDirectPowered.Ready && ecigDirectPowered.Calls[0]["cargo_type"].Equals("带电"),
+            "电子烟同句明确含电池时直接按带电询价，无需重复追问");
+        var ecigDirectUnpowered = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "CAN-LHR,2PLT，350KG，1.5CBM， 不带电的电子烟", new Dictionary<string, object>());
+        check(ecigDirectUnpowered.Ready && ecigDirectUnpowered.Calls[0]["cargo_type"].Equals("普货"),
+            "电子烟同句明确不带电时直接按普货询价，无需重复追问");
         var uncertainBattery = QuoteDialogue.Apply(new QuoteDialogueState(),
             "LAX 2件/80kg/0.3cbm，可能带电", new Dictionary<string, object>());
         check(!uncertainBattery.Ready && uncertainBattery.Question!.Contains("尚未确认")

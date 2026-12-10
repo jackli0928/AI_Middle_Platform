@@ -20,6 +20,7 @@ public sealed class QuoteDialogueState
     public string LithiumSection { get; set; } = "";
     public string LithiumPi { get; set; } = "";
     public bool BaseRateApproved { get; set; }
+    public bool AwaitingEcigChoice { get; set; }
     public bool AwaitingImageConfirmation { get; set; }
     public TransitFilterState Transit { get; set; } = new();
     public QuoteRouteOptionsState RouteOptions { get; set; } = new();
@@ -167,6 +168,7 @@ public static class QuoteDialogue
         if (conditionUpdates.Count > 0) state.BaseRateApproved = false;
         if (QuoteCargoConditions.IsBaseRateApproval(message)) state.BaseRateApproved = true;
         QuoteCargoConditions.Apply(state.CargoConditions, conditionUpdates);
+        ResolveEcigCargoType(state, message);
         if (Regex.IsMatch(message, @"(?:第二部分|第\s*二\s*部分|section\s*ii)", RegexOptions.IgnoreCase))
             state.LithiumSection = "II";
         else if (Regex.IsMatch(message, @"(?:第一部分|第\s*一\s*部分|section\s*i(?!i))", RegexOptions.IgnoreCase))
@@ -354,6 +356,15 @@ public static class QuoteDialogue
             return new(state, "请确认本票货物条件：" + string.Join("、", unclearConditions)
                 + "。直接回复实际情况即可；确认前不会查询运价。", []);
 
+        // 电子烟：含电与否决定带电/普货两种不同询价，必须先确认，不静默按空货型查价。
+        if (state.CargoConditions.Any(x => x.Key == "ecig" && x.Status == "present")
+            && !state.Fields.ContainsKey("cargo_type") && !state.BaseRateApproved)
+        {
+            state.AwaitingEcigChoice = true;
+            return new(state, "已识别本票为电子烟。电子烟可能含电池（按带电货询价），也可能不含电池（按普货询价），两者适用运价不同。"
+                + "请确认：回复“带电”按含电货查询，回复“不带电”按普货查询；如暂时无法确认，可回复“仅查基础运价”。", []);
+        }
+
         var unNumbers = QuoteCargoConditions.UnNumbers(state.CargoConditions);
         var unverifiedUn = unNumbers.Where(x => !QuoteCargoConditions.IsRecognizedLithiumUn(x)).ToArray();
         if (unverifiedUn.Length > 0 && !state.BaseRateApproved)
@@ -425,6 +436,39 @@ public static class QuoteDialogue
             return call;
         }).ToArray();
         return new(state, null, calls);
+    }
+
+    // 电子烟含电池与否决定不同货型：含电按“带电”，不含电按“普货”；锂电只是带电的细类，不单独追问 Section。
+    private static readonly Regex EcigPowered = new(
+        @"带电|含电|有电|含电池|有电池|带电池|内置电池|可充电|含锂电|有锂电|带锂电|battery|batteries|powered",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex EcigUnpowered = new(
+        @"不带电|无电池|不含电池|没有电池|不带电池|非带电|不含锂电|无锂电|普通电子烟|不带电源|without batter|no batter|unpowered",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static void ResolveEcigCargoType(QuoteDialogueState state, string message)
+    {
+        var ecig = state.CargoConditions.FirstOrDefault(x => x.Key == "ecig" && x.Status == "present");
+        if (ecig is null) return;
+        // 客户确认“不带电/普货”：把电子烟条件替换成明确的普货货型。
+        if (EcigUnpowered.IsMatch(message))
+        {
+            state.CargoConditions.RemoveAll(x => x.Key == "ecig");
+            // 走 general 条件让后续 MappedCargoType 统一映射为“普货”，避免被 Remove("cargo_type") 抹掉。
+            state.CargoConditions.RemoveAll(x => x.Key == "general");
+            state.CargoConditions.Add(new("general", "普货", "present", ecig.Evidence));
+            state.Fields.Remove("cargo_type");
+            state.AwaitingEcigChoice = false;
+            return;
+        }
+        // 客户确认“含电/带电”：按带电处理；锂电属带电细类，不进入锂电 Section 追问。
+        if (state.AwaitingEcigChoice && EcigPowered.IsMatch(message))
+        {
+            state.CargoConditions.RemoveAll(x => x.Key == "ecig");
+            state.CargoConditions.RemoveAll(x => x.Key == "battery");
+            state.CargoConditions.Add(new("battery", "带电", "present", ecig.Evidence));
+            state.AwaitingEcigChoice = false;
+        }
     }
 
     private static QuoteDialogueStep Question(QuoteDialogueState state, string missing) =>

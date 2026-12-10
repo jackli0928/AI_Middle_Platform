@@ -23,6 +23,8 @@ public static class QuoteCargoConditions
     private static readonly Definition[] Catalog =
     [
         new("battery", "带电", "带电", @"带电|含电|锂电|电池|充电宝|蓄电池|battery|batteries", @"不带电|无电池|不含电池|没有电池|不含锂电|非带电|without batteries?|no batteries?"),
+        // 电子烟本身不直接映射货型：可能含电池（带电）也可能不含（普货），需客户确认后再定。
+        new("ecig", "电子烟", null, @"电子烟|电子香烟|电子烟油|e[- ]?cigarette|vape", @"非电子烟|不是电子烟"),
         new("lithium", "锂电细类", "锂电", @"锂(?:离子|金属)?电(?:池)?|lithium(?:[- ]?ion|[- ]?metal)?(?: batteries?| battery)?|充电宝", @"不含锂电|无锂电|没有锂电|不是锂电|非锂电|non[- ]lithium", true),
         new("dangerous", "危险品", "危险品", @"危险品|危品|(?<![A-Za-z])DG(?![A-Za-z])|dangerous goods|hazardous cargo", @"非危险品|不是危险品|无危险品|non[- ]hazardous"),
         new("un_number", "UN 编号", null, @"(?<![A-Za-z0-9])UN\s?\d{4}(?!\d)", "", true),
