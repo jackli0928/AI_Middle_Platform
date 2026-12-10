@@ -550,10 +550,16 @@ function selectPlans(plans, requestedFlightType, limit = 3) {
   return ranked.filter(plan => selected.has(plan)).sort(comparePrice);
 }
 
+// Upstream repeats the same remark per rate row with inconsistent full/half-width
+// punctuation and line breaks. Compare normalized text so these rows share one
+// heading remark, while genuinely different remarks stay on their own rows.
+const remarkKey = value => displayText(value).normalize('NFKC').replace(/\s+/gu, '');
+
 function formatPlan({ label, rows }, index) {
   const schedule = formatPlanField('', rows.map(row => row.schedule));
   const expiry = formatPlanField('失效日期 ', rows.map(row => row.expiry));
-  const sharedRemark = rows[0]?.remark && rows.every(row => row.remark === rows[0].remark)
+  const firstKey = remarkKey(rows[0]?.remark);
+  const sharedRemark = firstKey && rows.every(row => remarkKey(row.remark) === firstKey)
     ? rows[0].remark : '';
   const heading = [label, schedule, expiry, sharedRemark && `备注：${sharedRemark}`].filter(Boolean).join('　');
   const title = `**方案 ${index + 1}｜${heading}**`;
