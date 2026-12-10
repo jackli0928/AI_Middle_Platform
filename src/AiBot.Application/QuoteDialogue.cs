@@ -22,6 +22,9 @@ public sealed class QuoteDialogueState
     public bool BaseRateApproved { get; set; }
     public bool AwaitingImageConfirmation { get; set; }
     public TransitFilterState Transit { get; set; } = new();
+    public QuoteRouteOptionsState RouteOptions { get; set; } = new();
+    public string CurrencyFilter { get; set; } = "";
+    public bool CurrencyNeedsClarification { get; set; }
 }
 
 public sealed record QuoteDialogueStep(QuoteDialogueState State, string? Question, IReadOnlyList<Dictionary<string, object>> Calls)
@@ -112,6 +115,8 @@ public static class QuoteDialogue
         }
         if (TransitQuoteFilter.ParseModelUpdate(document.RootElement, customerMessage) is { } transit)
             patch["__transit"] = transit;
+        if (QuoteRouteOptions.ParseModelUpdate(document.RootElement, customerMessage) is { } routeOptions)
+            patch["__route_options"] = routeOptions;
         return patch;
     }
 
@@ -125,12 +130,37 @@ public static class QuoteDialogue
             ? [] : AirportHints(state.CustomerMessages[^1]);
         var hasPriorMessage = state.CustomerMessages.Count > 0;
         state.CustomerMessages.Add(message);
-        if (modelPatch.TryGetValue("__transit", out var transitValue) && transitValue is TransitFilterUpdate transitUpdate)
+        var routeOptionsUpdated = modelPatch.TryGetValue("__route_options", out var routeOptionsValue)
+            && routeOptionsValue is IReadOnlyList<QuoteRouteAlternative>;
+        if (routeOptionsUpdated)
+        {
+            state.RouteOptions.Alternatives = ((IReadOnlyList<QuoteRouteAlternative>)routeOptionsValue!).ToList();
+            state.RouteOptions.NeedsClarification = false;
+            state.Transit = new();
+            state.Fields.Remove("server_type");
+        }
+        else if (QuoteRouteOptions.MayContainRestrictedAlternatives(message))
+        {
+            state.RouteOptions.Alternatives.Clear();
+            state.RouteOptions.NeedsClarification = true;
+        }
+        if (!routeOptionsUpdated && modelPatch.TryGetValue("__transit", out var transitValue)
+            && transitValue is TransitFilterUpdate transitUpdate)
+        {
             TransitQuoteFilter.Apply(state.Transit, transitUpdate);
-        else if (TransitQuoteFilter.MayContainRestriction(message)
+            state.RouteOptions = new();
+        }
+        else if (!routeOptionsUpdated && TransitQuoteFilter.MayContainRestriction(message)
             && !(state.DestinationRoutes.Count > 0 && Regex.IsMatch(message,
                 @"^\s*(?:只要|仅查|仅需)\s*[A-Za-z]{3}\s*[。.!！]?\s*$", RegexOptions.IgnoreCase)))
             state.Transit.NeedsClarification = true;
+        var currencies = QuoteCurrencyPreference.Mentioned(message);
+        if (currencies.Count > 1) state.CurrencyNeedsClarification = true;
+        else if (currencies.Count == 1)
+        {
+            state.CurrencyFilter = currencies[0];
+            state.CurrencyNeedsClarification = false;
+        }
         var conditionUpdates = QuoteCargoConditions.Scan(message).ToList();
         if (modelPatch.TryGetValue("__conditions", out var extra) && extra is IReadOnlyList<QuoteCargoCondition> modelConditions)
             conditionUpdates.AddRange(modelConditions);
@@ -276,6 +306,9 @@ public static class QuoteDialogue
                 state.Fields[name] = number.ToString(CultureInfo.InvariantCulture);
         }
         if (clearService) state.Fields.Remove("server_type");
+        if (!routeOptionsUpdated && (clearService || patch.ContainsKey("server_type"))
+            && !QuoteRouteOptions.MayContainRestrictedAlternatives(message)) state.RouteOptions = new();
+        if (state.RouteOptions.Active) state.Fields.Remove("server_type");
         if (clearCargo) state.Fields.Remove("cargo_type");
         if (state.CargoConditions.Count > 0)
         {
@@ -347,6 +380,10 @@ public static class QuoteDialogue
             return new(state, "已识别本票条件：" + string.Join("、", unrepresentable)
                 + "。当前报价接口无法单独筛选这些条件，直接查询不能保证适用价格。若只需要基础参考价，请回复“仅查基础运价”；实际承运和适用价格仍需人工确认。", []);
 
+        if (state.CurrencyNeedsClarification)
+            return new(state, "请确认本票需要哪一种报价币种；未确认前不会展示其他币种的价格。", []);
+        if (state.RouteOptions.NeedsClarification)
+            return new(state, "请确认可接受的航程选项，例如直飞、经哪些机场中转，以及这些选项是任选其一还是必须同时满足；确认前不会展示未筛选的报价。", []);
         if (state.Transit.NeedsClarification)
             return new(state, "请确认本票的中转点限制：哪些机场必须经过，哪些机场不能经过？可直接回复机场三字码及要求。确认前不会返回未筛选的报价。", []);
         if (state.Transit.Include.Count > 0 && state.Fields.GetValueOrDefault("server_type") == "直飞")
@@ -356,6 +393,9 @@ public static class QuoteDialogue
             : new[] { state.Fields["destination"] }.Concat(state.Fields.TryGetValue("origin", out var transitOrigin)
                 ? transitOrigin.Split(',') : []);
         if (routeEndpoints.Any(code => state.Transit.Include.Contains(code) || state.Transit.Exclude.Contains(code)))
+            return new(state, "中转点不能与本票起运地或目的地相同，请确认实际要限制的中转机场。", []);
+        if (state.RouteOptions.Alternatives.Where(x => x.Kind == "transit")
+            .SelectMany(x => x.Include.Concat(x.Exclude)).Any(routeEndpoints.Contains))
             return new(state, "中转点不能与本票起运地或目的地相同，请确认实际要限制的中转机场。", []);
 
         var args = new Dictionary<string, object>();
@@ -372,6 +412,10 @@ public static class QuoteDialogue
         if (state.Transit.Active)
             args["transit_filter"] = new { include = state.Transit.Include,
                 exclude = state.Transit.Exclude, includeMode = state.Transit.IncludeMode };
+        if (state.RouteOptions.Active)
+            args["route_options"] = state.RouteOptions.Alternatives.Select(x => new
+            { kind = x.Kind, include = x.Include, exclude = x.Exclude, includeMode = x.IncludeMode }).ToArray();
+        if (state.CurrencyFilter.Length > 0) args["currency_filter"] = state.CurrencyFilter;
         if (state.DestinationRoutes.Count == 0) return new(state, null, [args]);
         var calls = state.DestinationRoutes.Select(route =>
         {

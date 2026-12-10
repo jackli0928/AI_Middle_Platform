@@ -21,6 +21,20 @@ const cargoSubjects = [
   ['live', /活体|活物|live animals?/iu],
 ];
 const cargoAssertion = /(?:可|能|允许|接受|承运|接|收|不接|不收|拒收|禁运|仅|只|限)/iu;
+const cargoClauseStart = /不可收|不能收|不可接|不能接|不予收|不予接|不予承运|不承运|不接受|不收|不接|拒收|禁运|仅接|仅收|只接|只收|限接|限收|可收|能收|可接|能接/gu;
+// Weight conditions are already matched by the upstream API per rate grade.
+// They must not become local cargo restrictions (e.g. "仅适用毛重100KG以上").
+// Volume-sharing (分泡) rules are NOT included here and remain filterable.
+const weightCondition = /(?:毛重|重量|公斤|计费重|KGS?)/iu;
+
+function splitCargoClauses(part) {
+  const markers = [...part.matchAll(cargoClauseStart)].map(match => match.index);
+  const cuts = markers.filter(index => index > 0 && cargoSubjects.some(([, pattern]) =>
+    pattern.test(part.slice(index).split(/[，,；;]/u)[0])));
+  if (!cuts.length) return [part];
+  const boundaries = [0, ...cuts, part.length];
+  return boundaries.slice(0, -1).map((start, index) => part.slice(start, boundaries[index + 1]));
+}
 
 function requestedCargoTopics(inquiry) {
   const text = `${inquiry?.all_content ?? ''}\n${inquiry?.cargo_type ?? ''}`;
@@ -75,6 +89,7 @@ export function interpretRemarks(value) {
   const text = typeof value === 'string' ? value : '';
   const parts = text.split(/[；;\r\n]+/u).flatMap(x =>
     /(?:可收|能收|不收|不接).+\/(?:不收|不接|可收|能收)/u.test(x) ? x.split('/') : [x])
+    .flatMap(splitCargoClauses)
     .map(x => x.trim()).filter(Boolean).slice(0, 24);
   const display = [];
   const restrictions = [];
@@ -119,6 +134,7 @@ export function interpretRemarks(value) {
       if (summary && !display.includes(summary)) display.push(summary);
     } else if (cargoAssertion.test(part)
       && cargoSubjects.filter(([, pattern]) => pattern.test(part)).length === 1) {
+      if (weightCondition.test(part)) continue;
       const topic = cargoSubjects.find(([, pattern]) => pattern.test(part))[0];
       const deny = negative.test(part);
       restrictions.push({ topic, deny, only: restricted.test(part), evidence: part });

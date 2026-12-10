@@ -60,7 +60,7 @@ public static class TransitQuoteFilter
         return new(include, exclude, mode!, replace, false);
     }
 
-    private static List<string>? ReadCodes(JsonElement transit, string property, string message, bool excluded)
+    internal static List<string>? ReadCodes(JsonElement transit, string property, string message, bool excluded)
     {
         if (!transit.TryGetProperty(property, out var values)) return [];
         if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() > 12) return null;

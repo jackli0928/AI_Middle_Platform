@@ -37,6 +37,11 @@ const properties = {
   server_type: { enum: ['转飞', '直飞'], description: '客户明确要求的转飞或直飞' },
   transit_filter: { type: 'object', description: '可选，仅在 MCP 本地筛选 API 已返回的航程。include 为必须经过的中转机场，exclude 为不得经过的中转机场；includeMode 为 any（任选其一）或 all（全部经过）。机场使用三字码，不发送给上游 API。',
     properties: { include: { type: 'array', items: { type: 'string' } }, exclude: { type: 'array', items: { type: 'string' } }, includeMode: { enum: ['any', 'all'] } }, additionalProperties: false },
+  route_options: { type: 'array', description: '可选，仅在 MCP 本地按多个互为替代的航程条件筛选上游原始报价；每个选项为直飞或带中转点限制的转飞，不发送到上游 API。',
+    items: { type: 'object', properties: { kind: { enum: ['direct', 'transit'] },
+      include: { type: 'array', items: { type: 'string' } }, exclude: { type: 'array', items: { type: 'string' } },
+      includeMode: { enum: ['any', 'all'] } }, additionalProperties: false } },
+  currency_filter: { type: 'string', description: '客户明确指定的报价币种 ISO 三字码；仅筛选 API 已返回的对应币种，不换算，不发送到上游 API。' },
   packing: { enum: Array.from(packingAliases.keys()), description: '可选。明确交货包装优先，其次由件数单位补全，如 PLT→托盘、cartons→纸箱；PCS、件、箱、PKG 或混装无法唯一映射时省略。' },
   customs: { enum: ['快件', '9610'], description: '客户明确指定的报关方式' },
   delivery_time: { type: 'string', format: 'date', description: '货好日期 yyyy-MM-dd' },
@@ -137,6 +142,29 @@ function validateTransitFilter(value) {
   return { include, exclude, includeMode };
 }
 
+function validateRouteOptions(value) {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 8)
+    throw new Error('航程备选条件无效。');
+  const options = value.map(option => {
+    if (!option || typeof option !== 'object' || Array.isArray(option)
+      || Object.keys(option).some(key => !['kind', 'include', 'exclude', 'includeMode'].includes(key)))
+      throw new Error('航程备选条件无效。');
+    if (option.kind === 'direct') {
+      if (option.include != null && (!Array.isArray(option.include) || option.include.length)
+        || option.exclude != null && (!Array.isArray(option.exclude) || option.exclude.length)
+        || option.includeMode != null && option.includeMode !== 'any')
+        throw new Error('直飞选项不能包含中转机场。');
+      return { kind: 'direct', include: [], exclude: [], includeMode: 'any' };
+    }
+    if (option.kind !== 'transit') throw new Error('航程备选类型无效。');
+    return { kind: 'transit', ...validateTransitFilter({ include: option.include,
+      exclude: option.exclude, includeMode: option.includeMode }) };
+  });
+  if (options.filter(option => option.kind === 'direct').length > 1)
+    throw new Error('直飞选项不能重复。');
+  return options;
+}
+
 function validate(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('需要对象形式的询价参数。');
   const missingFields = required.filter(field => {
@@ -166,6 +194,10 @@ function validate(args) {
     if (schema.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${field} 需要布尔值。`);
     if (field === 'transit_filter') {
       body[field] = validateTransitFilter(value);
+      continue;
+    }
+    if (field === 'route_options') {
+      body[field] = validateRouteOptions(value);
       continue;
     }
     if (field === 'cargo_filter') {
@@ -198,11 +230,21 @@ function validate(args) {
     if (!confirmed) body.cargo_type = null;
   }
   body.packing = resolvePacking(messages, body.piece, body.packing);
+  if (body.currency_filter != null) {
+    body.currency_filter = body.currency_filter.toUpperCase();
+    if (!/^[A-Z]{3}$/.test(body.currency_filter)) throw new Error('报价币种需要 ISO 三字码。');
+  }
+  if (body.route_options && (body.server_type || body.transit_filter))
+    throw new Error('航程备选条件不能与单一飞行方式或必经中转条件同时使用。');
   if (body.server_type === '直飞' && body.transit_filter?.include.length)
     throw new Error('直飞与必须经过指定中转点互相冲突。');
   if (body.transit_filter && [body.destination, ...(body.origin?.split(',') ?? [])]
     .some(code => body.transit_filter.include.includes(code?.toUpperCase())
       || body.transit_filter.exclude.includes(code?.toUpperCase())))
+    throw new Error('中转点不能与起运地或目的地相同。');
+  if (body.route_options?.some(option => option.kind === 'transit'
+    && [body.destination, ...(body.origin?.split(',') ?? [])]
+      .some(code => [...option.include, ...option.exclude].includes(code?.toUpperCase()))))
     throw new Error('中转点不能与起运地或目的地相同。');
   const date = body.delivery_time;
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))
@@ -242,8 +284,9 @@ function quotePriceUnit(quote) {
   return displayText(quote.price_unit) || `${currency}/${legacyUnit}`;
 }
 
-function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
+function quoteDisplayedPrice(quote, price, priceUnit, chargeableWeight) {
   let priceText = `${price}${priceUnit}`;
+  let sortPrice = Number(price);
   const transferFee = displayText(quote.transfer_fee);
   const minimumFee = displayText(quote.min_fee);
   const transferRate = Number(transferFee);
@@ -258,6 +301,8 @@ function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
       priceText += `+${transferFee}`;
       if (minimum > 0) priceText += `(MIN ${minimumFee})`;
     }
+    if (/\/KG$/i.test(priceUnit))
+      sortPrice += minimum > 0 ? Math.max(transferTotal, minimum) / chargeableWeight : transferRate;
   }
 
   const cabin = displayText(quote.cw_type);
@@ -265,6 +310,10 @@ function formatQuoteLine(quote, price, priceUnit, chargeableWeight) {
   const qualifiers = [cabin, aircraft].filter(Boolean).join(' ');
   if (qualifiers) priceText += `   ${qualifiers}`;
 
+  return { text: priceText, sortPrice };
+}
+
+function formatQuoteLine(quote, priceText) {
   return [displayText(quote.company_code), displayText(quote.weight_grade),
     displayText(quote.density), `**${priceText}**`].join('，');
 }
@@ -328,6 +377,30 @@ function filterByTransit(quotes, filter, body) {
     matched: matched.length, unknownRoutes } };
 }
 
+function filterByRouteOptions(quotes, options, body) {
+  if (!options) return { quotes, stats: null };
+  let unknownRoutes = 0;
+  const matched = quotes.filter(quote => {
+    const intermediate = transitStops(quote?.line, body);
+    if (intermediate === null) { unknownRoutes++; return false; }
+    return options.some(option => option.kind === 'direct' ? intermediate.length === 0
+      : intermediate.length > 0 && !option.exclude.some(code => intermediate.includes(code))
+        && (!option.include.length || (option.includeMode === 'all'
+          ? option.include.every(code => intermediate.includes(code))
+          : option.include.some(code => intermediate.includes(code)))));
+  });
+  return { quotes: matched, stats: { received: quotes.length, matched: matched.length, unknownRoutes } };
+}
+
+function filterByCurrency(quotes, currency) {
+  if (!currency) return quotes;
+  return quotes.filter(quote => {
+    const unit = displayText(quote?.price_unit).toUpperCase();
+    const code = /^[A-Z]{3}(?=\/)/.exec(unit)?.[0] || displayText(quote?.currency).toUpperCase();
+    return code === currency;
+  });
+}
+
 function validateSnapshotFilter(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !['includeAirlines', 'excludeAirlines', 'includeOrigins',
@@ -374,7 +447,9 @@ function noTransitMatchReply(filter) {
 
 function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter) {
   const selected = filterSnapshotQuotes(rawQuotes, snapshotFilter);
-  const filtered = filterByTransit(selected, body.transit_filter, body);
+  const routeFiltered = filterByRouteOptions(selected, body.route_options, body);
+  const filtered = filterByTransit(routeFiltered.quotes, body.transit_filter, body);
+  const currencyMatched = filterByCurrency(filtered.quotes, body.currency_filter);
   const extra = requestParameters ? { requestParameters } : {};
   if (snapshotFilter && !selected.length)
     return result({ status: 'no_quotes', customerReply: '本次报价 API 返回的原始结果中没有符合筛选条件的价格。',
@@ -382,18 +457,24 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   if (body.transit_filter && filtered.quotes.length === 0)
     return result({ status: 'no_quotes', customerReply: noTransitMatchReply(body.transit_filter),
       quotes: rawQuotes, localFilter: filtered.stats, ...extra });
+  if (body.route_options && routeFiltered.quotes.length === 0)
+    return result({ status: 'no_quotes', customerReply: '上游已返回报价，但没有可确认符合所选直飞或中转航程条件的方案。',
+      quotes: rawQuotes, localFilter: routeFiltered.stats, defaultExpiryDate: expiry, ...extra });
+  if (body.currency_filter && currencyMatched.length === 0)
+    return result({ status: 'no_quotes', customerReply: `上游已返回报价，但没有可确认的 ${body.currency_filter} 价格；本次未展示其他币种。`,
+      quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
   const requirement = body.base_rate_only ? { lithiumSectionTwo: false, pi: [], dangerousClassNine: false, active: false }
     : body.cargo_filter
     ? { lithiumSectionTwo: true, pi: body.cargo_filter.pi ? [body.cargo_filter.pi] : [],
       dangerousClassNine: false, active: true }
     : customerCargoRequirement(body.all_content);
-  const applicable = filtered.quotes.filter(quote => {
+  const applicable = currencyMatched.filter(quote => {
     const parsed = interpretRemarks(quote?.fees_remarks);
     if (!body.base_rate_only && cargoRemarkMismatch(parsed, requirement, body)) return false;
     return !requirement.active || remarkApplicability(requirement, parsed) === 'confirmed';
   });
   if (requirement.active && !applicable.length && requirement.lithiumSectionTwo && !requirement.pi.length
-    && filtered.quotes.some(quote => interpretRemarks(quote?.fees_remarks).restrictions
+    && currencyMatched.some(quote => interpretRemarks(quote?.fees_remarks).restrictions
       .some(rule => rule.isLithium && rule.isSectionTwo && rule.only && rule.pi.length)))
     return result({ status: 'needs_cargo_details', missingCargoFields: ['pi'],
       customerReply: '已查到运价，但备注限定了锂电包装指令。请提供本票已确认的 PI 编号（例如运输文件上的编号），以便判断适用价格；如无法确认，可回复“仅查基础运价”。',
@@ -410,7 +491,7 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
   if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
   return result({ status: 'quoted', customerReply, quotes: rawQuotes,
-    ...(filtered.stats ? { localFilter: filtered.stats } : {}),
+    ...(filtered.stats || routeFiltered.stats ? { localFilter: filtered.stats ?? routeFiltered.stats } : {}),
     defaultExpiryDate: expiry, ...extra });
 }
 
@@ -489,6 +570,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, lowestOnly = false) 
     if (body.server_type && type && type !== body.server_type) continue;
     const availability = displayText(quote.bw_infos);
     const priceUnit = quotePriceUnit(quote);
+    const displayedPrice = quoteDisplayedPrice(quote, price, priceUnit, chargeableWeight);
 
     // Without both identifying fields, keep the row separate.
     const key = carrier && route
@@ -500,12 +582,12 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, lowestOnly = false) 
       // The API puts the most suitable rate first within each carrier and route.
       const unit = priceUnit.replace(/\s+/g, '').toUpperCase();
       plan = { label, stops, type, rows: [], availability: Boolean(availability),
-        sortPrice: Number(price), unit };
+        sortPrice: displayedPrice.sortPrice, unit };
       plans.set(key, plan);
     }
     const frequency = displayText(quote.frequency);
     plan.rows.push({
-      text: formatQuoteLine(quote, price, priceUnit, chargeableWeight),
+      text: formatQuoteLine(quote, displayedPrice.text),
       remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),

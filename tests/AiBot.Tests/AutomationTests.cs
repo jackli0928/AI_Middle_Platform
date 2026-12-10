@@ -210,6 +210,38 @@ internal static class AutomationTests
         TransitQuoteFilter.Apply(transitState, new TransitFilterUpdate(["HKG"], [], "any", true, false));
         check(transitState.Include.SequenceEqual(["HKG"]) && transitState.Exclude.Count == 0,
             "明确更正整套中转要求时清除旧票条件");
+        const string routeChoiceInquiry = "PVG-FRA/AMS,49 CTNS/400 KGS/4.13 CBM，我需要美元报价，直飞或者从LEJ中转的方案";
+        var routeChoicePatch = QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"routeOptions":{"evidence":"直飞或者从LEJ中转","alternatives":[{"kind":"direct","evidence":"直飞"},{"kind":"transit","evidence":"从LEJ中转","include":[{"code":"LEJ","evidence":"从LEJ中转"}],"exclude":[],"includeMode":"any"}]}}
+            """, routeChoiceInquiry);
+        var routeChoiceStep = QuoteDialogue.Apply(new QuoteDialogueState(), routeChoiceInquiry, routeChoicePatch);
+        check(routeChoiceStep.Ready && routeChoiceStep.Calls.Count == 2
+            && routeChoiceStep.Calls.Select(call => call["destination"]).SequenceEqual(["FRA", "AMS"])
+            && routeChoiceStep.Calls.All(call => call.ContainsKey("route_options")
+                && call.TryGetValue("currency_filter", out var currency) && Equals(currency, "USD")
+                && !call.ContainsKey("server_type") && !call.ContainsKey("transit_filter")),
+            "多个目的地的首轮询价保留直飞或指定中转的备选条件及明确币种");
+        var routeChoiceMissing = QuoteDialogue.Apply(new QuoteDialogueState(), routeChoiceInquiry,
+            new Dictionary<string, object>());
+        check(!routeChoiceMissing.Ready && routeChoiceMissing.Question!.Contains("航程选项"),
+            "替代航程条件提取失败时追问，不返回未筛选价格");
+        var inventedRouteChoice = QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"routeOptions":{"evidence":"直飞或者从LEJ中转","alternatives":[{"kind":"direct","evidence":"直飞"},{"kind":"transit","evidence":"从LEJ中转","include":[{"code":"DOH","evidence":"从LEJ中转"}]}]}}
+            """, routeChoiceInquiry);
+        check(!inventedRouteChoice.ContainsKey("__route_options"),
+            "替代航程中的每个中转机场必须由客户原文支持");
+        var conjunctionRouteChoice = QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"routeOptions":{"evidence":"直飞且经LEJ中转","alternatives":[{"kind":"direct","evidence":"直飞"},{"kind":"transit","evidence":"经LEJ中转","include":[{"code":"LEJ","evidence":"经LEJ中转"}]}]}}
+            """, "直飞且经LEJ中转");
+        check(!conjunctionRouteChoice.ContainsKey("__route_options"),
+            "同时满足的航程要求不能误解为任选其一");
+        check(QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"routeOptions":{"evidence":"直达或经LEJ","alternatives":[{"kind":"direct","evidence":"直达"},{"kind":"transit","evidence":"经LEJ","include":[{"code":"LEJ","evidence":"经LEJ"}]}]}}
+            """, "直达或经LEJ").ContainsKey("__route_options")
+            && QuoteDialogue.ParseModelPatch("""
+            {"fields":{},"routeOptions":{"evidence":"从LEJ中转或者经DOH","alternatives":[{"kind":"transit","evidence":"从LEJ中转","include":[{"code":"LEJ","evidence":"从LEJ中转"}]},{"kind":"transit","evidence":"经DOH","include":[{"code":"DOH","evidence":"经DOH"}]}]}}
+            """, "从LEJ中转或者经DOH").ContainsKey("__route_options"),
+            "不同自然表述及多个转飞备选均可转为有证据的航程选项");
         var roleTurns = ChatConversation.CreateTurns([("你好", "你好！"), ("我叫什么？", "你还没有告诉我名字。")], "继续聊");
         check(roleTurns.Count == 5 && roleTurns[0] == new ChatTurn("user", "你好")
             && roleTurns[1] == new ChatTurn("assistant", "你好！")
