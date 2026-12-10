@@ -492,6 +492,18 @@ internal static class AutomationTests
             && QuoteRouteResolver.ParseAlternativeOrigins("货在深圳，广州出") is null
             && QuoteRouteResolver.ParseAlternativeOrigins("不可深圳广州出") is null,
             "双起运地兼容反向、无分隔符和明确起运地，同时不把货在深圳广州出误读为双起运地");
+        check(QuoteRouteResolver.ParseAlternativeOrigins("货交深圳广州") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("TO ORD，明天11号货交深圳广州") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("交货深圳、广州") == "SZX,CAN"
+            && QuoteRouteResolver.ParseAlternativeOrigins("货在深圳广州") is null,
+            "货交/交货两地按双起运地识别，货在仓库不误读");
+        const string deliveredToBoth = "1350KGS/9PLTS/5.55CBM\n\nSIZE:\n1079mmx961mmx595mm\n\nTO ORD， 明天11号货交深圳广州，看看价格和舱位。";
+        var deliveredStep = QuoteDialogue.Apply(new QuoteDialogueState(), deliveredToBoth,
+            new Dictionary<string, object> { ["destination"] = "ORD" });
+        check(deliveredStep.Ready && deliveredStep.Calls.Count == 1
+            && deliveredStep.Calls[0]["origin"].Equals("SZX,CAN")
+            && deliveredStep.Calls[0]["destination"].Equals("ORD"),
+            "货交深圳广州的实际询价按双起运地查价，不再发空起运地");
         const string singaporeRequest = "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费";
         const string singaporeCargo = "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号";
         var singaporeFirst = QuoteDialogue.Apply(new QuoteDialogueState(), singaporeRequest, new Dictionary<string, object>());
