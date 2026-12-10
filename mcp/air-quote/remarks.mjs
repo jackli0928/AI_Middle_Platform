@@ -27,6 +27,25 @@ const cargoClauseStart = /不可收|不能收|不可接|不能接|不予收|不�
 // Volume-sharing (分泡) rules are NOT included here and remain filterable.
 const weightCondition = /(?:毛重|重量|公斤|计费重|KGS?)/iu;
 
+// Delivery/handling surcharges ("广深交货+1", "+送货费150", "货交广深卡车费(...)").
+// Rate/weight matching is already done by the upstream API, so these clauses are
+// display-only and must never become cargo restrictions. Kept as a separate pass
+// so the cargo-rule loop below (display + restrictions) stays unchanged.
+const surchargeFee = /(?:[+＋]\s*)?(?:货交|交)?[\u4e00-\u9fa5]{0,8}(?:交货|卡车费|送货费|进仓费|提货费|车费)(?:按)?(?:\([^)]*\))?\s*[+＋]?\s*[0-9０-９]+(?:\s*[\/／]\s*[A-Za-z]+)?/gu;
+const truckFee = /(?:货交|交)[\u4e00-\u9fa5]{0,10}(?:卡车费|车费)(?:\([^)]*\))+/gu;
+
+function surchargeDisplay(text) {
+  const found = new Map();
+  for (const pattern of [surchargeFee, truckFee]) {
+    for (const match of text.matchAll(pattern)) {
+      const phrase = match[0].trim();
+      if (phrase.length > 80) continue;
+      if (!found.has(phrase) || match.index < found.get(phrase)) found.set(phrase, match.index);
+    }
+  }
+  return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
+}
+
 function splitCargoClauses(part) {
   const markers = [...part.matchAll(cargoClauseStart)].map(match => match.index);
   const cuts = markers.filter(index => index > 0 && cargoSubjects.some(([, pattern]) =>
@@ -143,6 +162,12 @@ export function interpretRemarks(value) {
       const summary = part.replace(/\s+/gu, '');
       if (!display.includes(summary)) display.push(summary);
     }
+  }
+  // Verbatim surcharges are appended only after all cargo rules have run, so
+  // existing display ordering/restrictions are untouched. They carry no cargo
+  // assertion words, so visibleRemarkDisplay passes them through as-is.
+  for (const phrase of surchargeDisplay(text)) {
+    if (!display.includes(phrase)) display.push(phrase);
   }
   return { display, restrictions };
 }

@@ -171,4 +171,21 @@ assert.doesNotMatch(data(13).customerReply, /MIN 1500|CNY\/KG\+0/);
 assert.match(data(14).customerReply, /方案 1｜PO[^\n]*备注：55分泡/);
 assert.match(data(14).customerReply, /PVG-FRA-LEJ[^\n]*备注：5方以内，55分泡（本票5\.13方，超出分泡条件）/);
 assert.doesNotMatch(data(14).customerReply, /可接第二部分锂电|850\/票检查费|650\/票检查费/);
-console.log('Remark display, applicability and final-price checks passed.');
+
+// Verbatim delivery surcharges: display-only, never cargo restrictions.
+const plainInquiry = { all_content: 'DXB 4950KG 26.5CBM 10plts', cargo_type: null, volume: 26.5 };
+assert.deepEqual(interpretRemarks('广深交货+1').display, ['广深交货+1']);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('广深交货+1'), plainInquiry), ['广深交货+1']);
+assert.equal(cargoRemarkMismatch(interpretRemarks('广深交货+1'),
+  { lithiumSectionTwo: false, dangerousClassNine: false }, plainInquiry), false);
+const qrRemark = '重货:1>300-2/KG，泡货:分半，交重庆价格，非BSA单点确认，广深交货+1 带电单询，N';
+assert.deepEqual(interpretRemarks(qrRemark).display, ['广深交货+1']);
+const ehuRemark = '货交广深卡车费(平重货1/KG，泡货180/方)(MIN200) +送货费150，泡货不分泡 可收运符合包装说明 PI966/967/969/970二部分锂电池货物 特殊货物单询/备装-2/KG';
+assert.deepEqual(interpretRemarks(ehuRemark).display,
+  ['货交广深卡车费(平重货1/KG，泡货180/方)(MIN200)', '+送货费150']);
+assert.equal(interpretRemarks(ehuRemark).restrictions.some(x => /交货|卡车费|送货费/.test(x.evidence ?? '')), false);
+assert.deepEqual(interpretRemarks('交重庆价格，非BSA单点确认，N').display, []);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('55分泡；广深交货+1'), plainInquiry),
+  ['55分泡', '广深交货+1']);
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('广深交货+1'), plainInquiry), ['广深交货+1']);
+console.log('Remark display, applicability, surcharge verbatim and final-price checks passed.');
