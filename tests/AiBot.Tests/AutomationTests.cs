@@ -745,6 +745,45 @@ internal static class AutomationTests
             "CAN-LHR,2PLT，350KG，1.5CBM， 不带电的电子烟", new Dictionary<string, object>());
         check(ecigDirectUnpowered.Ready && ecigDirectUnpowered.Calls[0]["cargo_type"].Equals("普货"),
             "电子烟同句明确不带电时直接按普货询价，无需重复追问");
+        var customsExpress = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "PRG,49 PLT/400 KGS/4.13 CBM，货好时间15号，要鄂州出发的方案，快件货", new Dictionary<string, object>());
+        check(customsExpress.Ready && customsExpress.Calls[0]["customs"].Equals("快件"),
+            "快件货按报关方式快件透传给 MCP");
+        var customsCode = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 2件/80kg/0.3cbm，9610报关", new Dictionary<string, object>());
+        check(customsCode.Ready && customsCode.Calls[0]["customs"].Equals("9610"),
+            "9610 报关识别为 customs=9610");
+        var customsEcom = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 2件/80kg/0.3cbm，跨境电商", new Dictionary<string, object>());
+        check(!customsEcom.Ready && customsEcom.Calls.Count == 0
+            && customsEcom.Question!.Contains("9610") && customsEcom.Question.Contains("快件")
+            && customsEcom.State.AwaitingCustomsChoice,
+            "只说跨境电商时先追问报关方式，不静默留空查价");
+        var customsEcomResolved = QuoteDialogue.Apply(customsEcom.State, "9610", new Dictionary<string, object>());
+        check(customsEcomResolved.Ready && customsEcomResolved.Calls[0]["customs"].Equals("9610")
+            && !customsEcomResolved.State.AwaitingCustomsChoice,
+            "跨境电商追问后确认 9610 再查价");
+        var customsDeclined = QuoteDialogue.Apply(
+            QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，跨境电商", new Dictionary<string, object>()).State,
+            "一般贸易", new Dictionary<string, object>());
+        check(customsDeclined.Ready && !customsDeclined.Calls[0].ContainsKey("customs")
+            && !customsDeclined.State.AwaitingCustomsChoice && customsDeclined.State.CustomsClarified,
+            "客户明确非枚举报关方式后不再追问，也不填 customs");
+        var customsClear = QuoteDialogue.Apply(
+            QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，快件报关", new Dictionary<string, object>()).State,
+            "不按快件报关", new Dictionary<string, object>());
+        check(customsClear.Ready && !customsClear.Calls[0].ContainsKey("customs"),
+            "取消快件报关后本票不再携带 customs");
+        var customsBoth = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "LAX 2件/80kg/0.3cbm，快件还是9610", new Dictionary<string, object>());
+        check(!customsBoth.Ready && customsBoth.State.AwaitingCustomsChoice,
+            "快件与 9610 同时出现且未取舍时追问");
+        var customsBaseRate = QuoteDialogue.Apply(
+            QuoteDialogue.Apply(new QuoteDialogueState(), "LAX 2件/80kg/0.3cbm，跨境电商", new Dictionary<string, object>()).State,
+            "仅查基础运价", new Dictionary<string, object>());
+        check(customsBaseRate.Ready && customsBaseRate.Calls[0]["base_rate_only"].Equals(true)
+            && !customsBaseRate.Calls[0].ContainsKey("customs"),
+            "仅查基础运价时不追问报关方式");
         var uncertainBattery = QuoteDialogue.Apply(new QuoteDialogueState(),
             "LAX 2件/80kg/0.3cbm，可能带电", new Dictionary<string, object>());
         check(!uncertainBattery.Ready && uncertainBattery.Question!.Contains("尚未确认")

@@ -21,6 +21,8 @@ public sealed class QuoteDialogueState
     public string LithiumPi { get; set; } = "";
     public bool BaseRateApproved { get; set; }
     public bool AwaitingEcigChoice { get; set; }
+    public bool AwaitingCustomsChoice { get; set; }
+    public bool CustomsClarified { get; set; }
     public bool AwaitingImageConfirmation { get; set; }
     public TransitFilterState Transit { get; set; } = new();
     public QuoteRouteOptionsState RouteOptions { get; set; } = new();
@@ -291,6 +293,7 @@ public static class QuoteDialogue
                 state.DestinationRoutes = state.DestinationRoutes.Select(x => x with { Origin = normalizedOrigin }).ToList();
         }
         if (Regex.IsMatch(message, @"(?<![A-Za-z])(?:PLTS?|PALLETS?)(?![A-Za-z])|托盘|\d\s*(?:托|拖(?![\p{L}]))", RegexOptions.IgnoreCase)) patch["packing"] = "托盘";
+        ResolveCustoms(state, message, patch);
         var clearService = Regex.IsMatch(message, @"不要直飞|不要求直飞|直飞转飞均可");
         var clearCargo = Regex.IsMatch(message, @"不带电|无电池|不要带电|货型不确定");
 
@@ -365,6 +368,11 @@ public static class QuoteDialogue
             return new(state, "已识别本票为电子烟。电子烟可能含电池（按带电货询价），也可能不含电池（按普货询价），两者适用运价不同。"
                 + "请确认：回复“带电”按含电货查询，回复“不带电”按普货查询；如暂时无法确认，可回复“仅查基础运价”。", []);
         }
+
+        // 跨境电商本身不是报关方式；未明确快件或 9610 时先确认，避免把报关条件静默留空。
+        if (state.AwaitingCustomsChoice && !state.BaseRateApproved)
+            return new(state, "已识别本票为跨境电商。报关方式会影响适用运价，请确认：回复“9610”按 9610 报关询价，"
+                + "回复“快件”按快件询价；如果都不是或暂不按报关方式询价，请直接说明。", []);
 
         var unNumbers = QuoteCargoConditions.UnNumbers(state.CargoConditions);
         var unverifiedUn = unNumbers.Where(x => !QuoteCargoConditions.IsRecognizedLithiumUn(x)).ToArray();
@@ -446,6 +454,70 @@ public static class QuoteDialogue
     private static readonly Regex EcigUnpowered = new(
         @"不带电|无电池|不含电池|没有电池|不带电池|非带电|不含锂电|无锂电|普通电子烟|不带电源|without batter|no batter|unpowered",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // 报关方式只接受 API 枚举：快件 / 9610。自然表达映射到枚举，否定、歧义与枚举外值不静默猜填。
+    private static readonly Regex CustomsExpress = new(@"快件", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsCode9610 = new(@"(?<![0-9])9610(?![0-9])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsExpressNegated = new(
+        @"(?:不|非|取消|不用|无需|不需要|不是|并非)\s*(?:按|走|采用|用)?\s*快件",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsCode9610Negated = new(
+        @"(?:不|非|取消|不用|无需|不需要|不是|并非)\s*(?:按|走|采用|用)?\s*9610",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsCleared = new(
+        @"(?:取消|不用|无需|不需要|不按|不走)\s*(?:报关方式|报关)|报关方式\s*(?:不限|取消|不需要)|不\s*报关",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsDeclined = new(
+        @"都不是|都不|一般贸易|普通报关|按普货报关|不报关|无需报关|不需要报关|暂不|跳过",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsEcommerceHint = new(
+        @"跨境电商|跨境电子商务|电商|e[- ]?commerce",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex CustomsAmbiguous = new(
+        @"还是|或者|任选|均可|都可以", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static void ResolveCustoms(QuoteDialogueState state, string message, Dictionary<string, object> patch)
+    {
+        var awaiting = state.AwaitingCustomsChoice;
+        var negatedExpress = CustomsExpressNegated.IsMatch(message);
+        var negatedCode = CustomsCode9610Negated.IsMatch(message);
+        var express = CustomsExpress.IsMatch(message) && !negatedExpress;
+        var code9610 = CustomsCode9610.IsMatch(message) && !negatedCode;
+        var cleared = CustomsCleared.IsMatch(message)
+            || negatedExpress && state.Fields.GetValueOrDefault("customs") == "快件"
+            || negatedCode && state.Fields.GetValueOrDefault("customs") == "9610";
+        if (cleared && !express && !code9610)
+        {
+            state.Fields.Remove("customs");
+            state.AwaitingCustomsChoice = false;
+            state.CustomsClarified = true;
+            return;
+        }
+        if (express && code9610)
+        {
+            if (CustomsAmbiguous.IsMatch(message)) { state.AwaitingCustomsChoice = true; return; }
+            patch["customs"] = CustomsExpress.Match(message).Index > CustomsCode9610.Match(message).Index
+                ? "快件" : "9610";
+            state.AwaitingCustomsChoice = false;
+            state.CustomsClarified = true;
+            return;
+        }
+        if (express || code9610)
+        {
+            patch["customs"] = express ? "快件" : "9610";
+            state.AwaitingCustomsChoice = false;
+            state.CustomsClarified = true;
+            return;
+        }
+        if (awaiting && CustomsDeclined.IsMatch(message))
+        {
+            state.AwaitingCustomsChoice = false;
+            state.CustomsClarified = true;
+            return;
+        }
+        if (!state.CustomsClarified && !state.Fields.ContainsKey("customs") && CustomsEcommerceHint.IsMatch(message))
+            state.AwaitingCustomsChoice = true;
+    }
 
     private static void ResolveEcigCargoType(QuoteDialogueState state, string message)
     {
