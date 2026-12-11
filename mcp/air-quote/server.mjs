@@ -288,6 +288,11 @@ function quotePriceUnit(quote) {
 }
 
 function quoteDisplayedPrice(quote, price, priceUnit, chargeableWeight) {
+  // An on-request rate has no number to sort or calculate. Show a clear prompt
+  // instead of dropping the row; rank it after all numeric rates so plan limits
+  // and the existing ranking of priced plans stay unchanged.
+  if (/^单询$/u.test(price))
+    return { text: '此线路价格请单询站点航线！', sortPrice: Number.MAX_SAFE_INTEGER };
   let priceText = `${price}${priceUnit}`;
   let sortPrice = Number(price);
   const transferFee = displayText(quote.transfer_fee);
@@ -577,8 +582,13 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
   let hasNumericPrice = false;
   for (const quote of quotes) {
     const price = displayText(quote?.price);
-    if (!price || !Number.isFinite(Number(price))) continue;
-    hasNumericPrice = true;
+    if (!price) continue;
+    const onRequest = /^单询$/u.test(price);
+    // On-request rates carry no number but must still be shown as a prompt.
+    // Other non-numeric values remain excluded, and hasNumericPrice keeps its
+    // original meaning so the no-quote fallback is unchanged.
+    if (!onRequest && !Number.isFinite(Number(price))) continue;
+    if (!onRequest) hasNumericPrice = true;
 
     const carrier = displayText(quote.company_code);
     const route = displayText(quote.line);
