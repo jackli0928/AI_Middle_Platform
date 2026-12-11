@@ -1372,8 +1372,32 @@ internal static class AutomationTests
                     """, new UTF8Encoding(false));
                 check(await stdioClient.QuoteAsync(quoteArgs.RootElement, default) == "重试后报价成功"
                     && File.Exists(script + ".attempt"), "MCP 上游连接瞬时失败时有界重试一次");
+
+                // A timeout means the upstream is slow, not flaky: it must surface immediately instead of being retried.
+                var timeoutMarker = script + ".timeout-attempt";
+                await File.WriteAllTextAsync(script, """
+                    import { createInterface } from 'node:readline';
+                    import { appendFileSync } from 'node:fs';
+                    const marker = process.argv[1] + '.timeout-attempt';
+                    for await (const line of createInterface({ input: process.stdin })) {
+                      const request = JSON.parse(line);
+                      let data;
+                      if (request.method === 'initialize') data = { protocolVersion: '2025-03-26' };
+                      else {
+                        appendFileSync(marker, 'call\n');
+                        data = { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 'timeout' }) }] };
+                      }
+                      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: data }) + '\n');
+                    }
+                    """, new UTF8Encoding(false));
+                string? timeoutStatus = null;
+                try { await stdioClient.QuoteAsync(quoteArgs.RootElement, default); }
+                catch (QuoteMcpUpstreamException ex) { timeoutStatus = ex.Status; }
+                var timeoutCalls = File.Exists(timeoutMarker) ? File.ReadAllLines(timeoutMarker).Length : 0;
+                check(timeoutStatus == "timeout" && timeoutCalls == 1,
+                    $"MCP 上游 timeout 不重试，只调用一次脚本（calls={timeoutCalls}, status={timeoutStatus}）");
             }
-            finally { File.Delete(script); File.Delete(script + ".attempt"); }
+            finally { File.Delete(script); File.Delete(script + ".attempt"); File.Delete(script + ".timeout-attempt"); }
         }
     }
     private sealed class ModelHandler : HttpMessageHandler

@@ -670,7 +670,7 @@ async function quote(args) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', plKey: key },
       body: JSON.stringify(requestParameters),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(35000),
       redirect: 'error',
     });
     if (!response.ok) return result({ status: 'http_error', httpStatus: response.status, requestParameters }, true);

@@ -96,7 +96,9 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
             for (var attempt = 0; ; attempt++)
             {
                 try { return await QuoteStdioAsync(tool, arguments, deadline.Token, diagnostics, resultCapture); }
-                catch (QuoteMcpUpstreamException ex) when (ex.Transient && attempt == 0 && !deadline.IsCancellationRequested)
+                // A timeout means the upstream is slow, not flaky; retrying it almost always times out again
+                // and just doubles the wait. Only genuinely transient connection errors get one retry.
+                catch (QuoteMcpUpstreamException ex) when (ex.Transient && ex.Status != "timeout" && attempt == 0 && !deadline.IsCancellationRequested)
                 { await Task.Delay(TimeSpan.FromMilliseconds(500), deadline.Token); }
             }
         }
