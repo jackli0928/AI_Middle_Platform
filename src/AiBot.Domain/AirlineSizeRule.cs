@@ -38,13 +38,15 @@ public sealed class AirlineSizeRule
         compartment = compartment.Trim();
         sourceUrl = sourceUrl.Trim();
         sourceNote = sourceNote.Trim();
-        if (airlineCode.Length != 2 || !airlineCode.All(char.IsAsciiLetter)
+        if (airlineCode.Length is not (0 or 2) || airlineCode.Length == 2 && !airlineCode.All(char.IsAsciiLetter)
             || origin.Length is not (0 or 3) || origin.Length == 3 && !origin.All(char.IsAsciiLetter)
             || destination.Length is not (0 or 3) || destination.Length == 3 && !destination.All(char.IsAsciiLetter))
-            throw new ArgumentException("航司需填写两字码，起运地和目的地需填写三字码或留空。");
+            throw new ArgumentException("航司需填写两字码或留空（留空表示通用机型资料），起运地和目的地需填写三字码或留空。");
         if (aircraftType.Length > 40 || flightNumber.Length > 20 || compartment.Length > 80
             || sourceUrl.Length > 1024 || sourceNote.Length > 2000)
             throw new ArgumentException("机型、航班号、舱位或来源说明过长。");
+        if (airlineCode.Length == 0 && flightNumber.Length > 0)
+            throw new ArgumentException("通用机型资料（航司留空）不能填写航班号。");
         if (flightNumber.Length > 0 && (!flightNumber.StartsWith(airlineCode, StringComparison.Ordinal)
             || flightNumber.Length <= 2 || !flightNumber[2..].All(char.IsAsciiLetterOrDigit)))
             throw new ArgumentException("航班号应以当前航司两字码开头，例如 QR818。");

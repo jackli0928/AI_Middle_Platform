@@ -10,7 +10,7 @@ namespace AiBot.Web.Controllers;
 public sealed class AirlineSizeRuleInput
 {
     public Guid? Id { get; set; }
-    [Required, StringLength(2, MinimumLength = 2)] public string AirlineCode { get; set; } = "";
+    [StringLength(2)] public string AirlineCode { get; set; } = "";
     [StringLength(40)] public string AircraftType { get; set; } = "";
     [Required] public string AircraftCategory { get; set; } = "unspecified";
     [StringLength(3)] public string Origin { get; set; } = "";

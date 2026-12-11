@@ -39,13 +39,25 @@ internal static class PostgresTests
         {
             await using var db = new BotDbContext(options); await db.Database.MigrateAsync();
             check((await db.Database.GetAppliedMigrationsAsync()).SequenceEqual(db.Database.GetMigrations()), "真实 PostgreSQL 空库完整应用全部迁移");
-            check(await db.AirlineSizeRules.CountAsync() == 41
+            check(await db.AirlineSizeRules.CountAsync() == 113
                 && await db.AirlineSizeRules.CountAsync(x => x.Verified && x.LimitType == "door") == 36
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "widebody_passenger") == 5
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "narrowbody_passenger") == 6
-                && await db.AirlineSizeRules.AllAsync(x => x.LimitType == "door"),
-                "航司尺寸库按机型类别预置官方舱门参考资料，且不误标为单件装载上限");
-            var czDoorReferences = await db.AirlineSizeRules.Where(x => x.AirlineCode == "CZ").ToListAsync();
+                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "door") == 41
+                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "uld") == 67
+                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "loadable" && x.AirlineCode.Length > 0) == 5,
+                "航司尺寸库预置 41 条舱门、67 条通用 ULD 板尺寸和 5 条明确单件限重");
+            check(await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == ""
+                    && x.LimitType == "uld" && x.MaxLengthCm > 0 && x.MaxWidthCm > 0 && x.MaxHeightCm > 0
+                    && x.SourceNote.Contains("收口高度") && x.Verified && x.Enabled) == 67
+                && await db.AirlineSizeRules.CountAsync(x => x.AircraftType == "A330" && x.Compartment == "PMC - K4"
+                    && x.MaxLengthCm == 318 && x.MaxWidthCm == 244 && x.MaxHeightCm == 239) == 1
+                && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "F7" && x.LimitType == "loadable"
+                    && x.Compartment == "客舱" && x.MaxPieceKg == 23) == 1
+                && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "CZ" && x.LimitType == "loadable"
+                    && x.MaxPieceKg == 20 && x.MaxLengthCm == 65 && x.MaxWidthCm == 46 && x.MaxHeightCm == 90) == 1,
+                "通用 ULD 板尺寸保留原始数值与收口高，单件限重按原文口径入库且不冒充板总重");
+            var czDoorReferences = await db.AirlineSizeRules.Where(x => x.AirlineCode == "CZ" && x.LimitType == "door").ToListAsync();
             check(czDoorReferences.Count == 6
                 && czDoorReferences.Count(x => x.AircraftCategory == "widebody_passenger") == 4
                 && czDoorReferences.Count(x => x.AircraftCategory == "narrowbody_passenger") == 2
@@ -53,6 +65,20 @@ internal static class PostgresTests
                     && x.SourceUrl.Length > 0 && x.SourceNote.Contains("不是单件可收运上限")
                     && x.FlightNumber.Length == 0),
                 "CZ 六种机型的官方舱门参考资料保留来源及限制性质，不冒充具体航班可收运上限");
+            var genericRule = new AirlineSizeRule();
+            genericRule.Update("", "A330", "", "", "", "PMC - K4", "uld",
+                318, 244, 239, null, false, "", "通用板尺寸", null, null, true, true, "widebody_passenger");
+            db.AirlineSizeRules.Add(genericRule); await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            check((await db.AirlineSizeRules.SingleAsync(x => x.Id == genericRule.Id)).AirlineCode == "",
+                "领域模型允许空航司的通用机型资料保存");
+            var flightNumberRejected = false;
+            try {
+                var bad = new AirlineSizeRule();
+                bad.Update("", "A330", "", "", "ZZ900", "客舱", "loadable", 318, 244, 239, 20, false, "", "测试记录", null, null, true, true, "widebody_passenger");
+            } catch (ArgumentException) { flightNumberRejected = true; }
+            check(flightNumberRejected, "通用机型资料禁止填写航班号");
+            db.AirlineSizeRules.Remove(await db.AirlineSizeRules.SingleAsync(x => x.Id == genericRule.Id));
+            await db.SaveChangesAsync();
             var sizeRule = new AirlineSizeRule();
             sizeRule.Update("KE", "B777F", "ICN", "FRA", "KE905", "主舱", "loadable",
                 300, 200, 160, 1000, false, "", "测试核实记录", null, null, true, true, "freighter");

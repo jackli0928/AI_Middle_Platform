@@ -19,7 +19,7 @@
         <div class="panel-heading"><div><span class="rule-step">01</span><h2>航司与机型类别</h2><p>先区分窄体客机、宽体客机与货机，再记录具体型号。</p></div></div>
         <div class="rule-form-grid">
             <div class="field"><label asp-for="AircraftCategory">机型类别 <b>*</b></label><select asp-for="AircraftCategory" required><option value="narrowbody_passenger">窄体客机腹舱</option><option value="widebody_passenger">宽体客机腹舱</option><option value="freighter">货机</option><option value="unspecified">资料未说明</option></select><span class="field-help">A321F、B777F 等全货机选“货机”。</span></div>
-            <div class="field"><label asp-for="AirlineCode">航司二字码 <b>*</b></label><input asp-for="AirlineCode" class="mono" placeholder="例如 EY" maxlength="2" required autocomplete="off"/><span class="field-help">填写 IATA 航司二字码。</span></div>
+            <div class="field"><label asp-for="AirlineCode">航司二字码</label><input asp-for="AirlineCode" class="mono" placeholder="例如 EY" maxlength="2" autocomplete="off"/><span class="field-help">填写 IATA 航司二字码；留空表示不限航司的通用机型资料（如板尺寸表），此时不能填写航班号。</span></div>
             <div class="field"><label asp-for="AircraftType">具体机型</label><input asp-for="AircraftType" class="mono" placeholder="例如 B777F、A321、A350-1000" maxlength="40" autocomplete="off"/><span class="field-help">以来源资料中的机型为准；货机与同系列客机分开。</span></div>
         </div>
         <details class="rule-optional-details" open="@(Model.Compartment.Length > 0)"><summary>补充资料细节（可选）</summary><div class="field"><label asp-for="Compartment">来源资料中的装载位置</label><input asp-for="Compartment" placeholder="例如 前下舱、主舱" maxlength="80"/><span class="field-help">仅在资料明确区分不同位置时填写，列表按机型类别展示。</span></div></details>

@@ -41,7 +41,7 @@
 
 <section class="panel rule-list-panel">
     <div class="panel-heading">
-        <div><h2>规则资料</h2><p>当前筛选到 @Model.Count 条、@Model.Select(x => x.AirlineCode).Distinct().Count() 家航司</p></div>
+        <div><h2>规则资料</h2><p>当前筛选到 @Model.Count 条、@Model.Select(x => x.AirlineCode.Length > 0 ? x.AirlineCode : "通用").Distinct().Count() 个航司/来源分组</p></div>
         <span class="count-pill">@Model.Count</span>
     </div>
     <form class="rule-filters" method="get" aria-label="筛选航司规则">
@@ -64,8 +64,9 @@
         <div class="empty-state large"><h2>没有匹配的规则</h2><p>可调整筛选条件，或新增一条明确机型与资料来源的规则。</p></div>
     } else {
         @foreach (var airline in Model.GroupBy(x => x.AirlineCode).OrderBy(x => x.Key)) {
-            <section class="rule-airline-group" aria-label="@airline.Key 航司规则">
-                <div class="rule-airline-heading"><div><span class="rule-airline-code">@airline.Key</span><span>@airline.Select(x => x.AircraftType).Distinct().Count() 个机型 · @airline.Count() 条资料</span></div></div>
+            var groupLabel = airline.Key.Length > 0 ? airline.Key : "通用";
+            <section class="rule-airline-group" aria-label="@groupLabel 规则">
+                <div class="rule-airline-heading"><div><span class="rule-airline-code">@groupLabel</span><span>@(airline.Key.Length == 0 ? "不限航司的通用机型资料" : "航司规则") · @airline.Select(x => x.AircraftType).Distinct().Count() 个机型 · @airline.Count() 条资料</span></div></div>
                 @foreach (var category in categories) {
                     var rules = airline.Where(x => x.AircraftCategory == category.Code)
                         .OrderBy(x => x.AircraftType).ThenBy(x => x.Compartment).ThenBy(x => x.FlightNumber).ToList();
@@ -80,7 +81,8 @@
                                     && x.Origin == rule.Origin && x.Destination == rule.Destination
                                     && x.FlightNumber == rule.FlightNumber && x.LimitType == rule.LimitType
                                     && x.ValidFrom == rule.ValidFrom && x.ValidTo == rule.ValidTo
-                                    && x.Enabled == rule.Enabled).ToList();
+                                    && x.Enabled == rule.Enabled
+                                    && (rule.LimitType != "uld" || x.Compartment == rule.Compartment)).ToList();
                                 var representative = variants.FirstOrDefault(x => variants.All(other => Covers(x, other)));
                                 if (representative is not null && representative.Id != rule.Id) continue;
                                 <tr>
