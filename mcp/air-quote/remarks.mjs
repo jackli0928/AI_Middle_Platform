@@ -71,6 +71,48 @@ function packagingDisplay(text) {
   return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
 }
 
+// Aircraft-type notes ("二程货机", "D1245宽体", "daily宽体", "客机", "CZ货机至LAX")
+// are cargo-relevant selling points that never reached display: cargoSubjects has
+// no aircraft topic and these phrases carry no cargo assertion word. Displayed
+// verbatim as its own pass after the cargo loop, so restrictions stay untouched.
+// Only explicit aircraft words are matched — a bare "B\d{3}" would false-positive
+// on monetary amounts like "RMB300". Numeric schedule codes (D1245) and day
+// markers (daily) are kept as part of the verbatim phrase, but weight limits
+// ("窄体机单件限重80KG") are cut so only the aircraft portion is shown.
+const aircraftWord = /宽体|窄体|货机|客货机|客机|全货机|腹舱|宽体机|窄体机/iu;
+const aircraftNoise = /(?:RMB|USD|CNY)\s*[0-9０-９]/iu;
+const weightLimitCut = /单件限重|限重|毛重|重量|公斤|计费重|KGS?/iu;
+
+function aircraftDisplay(text) {
+  const found = new Map();
+  let offset = 0;
+  for (const segment of text.split(/[，,；;\r\n]+/u)) {
+    if (!aircraftWord.test(segment) || aircraftNoise.test(segment)) {
+      offset += segment.length + 1;
+      continue;
+    }
+    // Split compound codes such as "D136货机+D146宽体" or "D13456宽体& daily窄体"
+    // into their own verbatim fragments so each aircraft note is shown once.
+    const pieces = segment.split(/(?=[+&]|\s+(?:daily|Daily)\b)/u);
+    let pieceOffset = 0;
+    for (const piece of pieces) {
+      if (aircraftWord.test(piece)) {
+        let phrase = piece.trim().replace(/^[+&]\s*/u, '');
+        // Verbatim aircraft phrase, but stop before a weight-limit clause.
+        const limitAt = phrase.search(weightLimitCut);
+        if (limitAt > 0) phrase = phrase.slice(0, limitAt).trim();
+        if (phrase && phrase.length <= 80) {
+          const at = offset + pieceOffset + piece.indexOf(phrase);
+          if (!found.has(phrase) || at < found.get(phrase)) found.set(phrase, at);
+        }
+      }
+      pieceOffset += piece.length;
+    }
+    offset += segment.length + 1;
+  }
+  return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
+}
+
 function splitCargoClauses(part) {
   const markers = [...part.matchAll(cargoClauseStart)].map(match => match.index);
   const cuts = markers.filter(index => index > 0 && cargoSubjects.some(([, pattern]) =>
@@ -102,7 +144,8 @@ export function visibleRemarkDisplay(parsed, inquiry) {
     }
     // Packaging limits and negative volume-share notes contain assertion words
     // ("限") but no cargo subject; pass them through just like verbatim surcharges.
-    if (packagingLimit.test(item) || negativeVolumeShare.test(item) || !cargoAssertion.test(item)) return [item];
+    if (packagingLimit.test(item) || negativeVolumeShare.test(item) || aircraftWord.test(item)
+      || !cargoAssertion.test(item)) return [item];
     const topics = cargoSubjects.filter(([, pattern]) => pattern.test(item)).map(([topic]) => topic);
     // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
     return topics.length && topics.some(topic => requested.has(topic)) ? [item] : [];
@@ -199,6 +242,10 @@ export function interpretRemarks(value) {
   // Packaging limits and negative volume-share notes are appended last, so the
   // existing surcharge order stays untouched and restrictions are unaffected.
   for (const phrase of packagingDisplay(text)) {
+    if (!display.includes(phrase)) display.push(phrase);
+  }
+  // Aircraft-type notes are appended after all other passes; display-only.
+  for (const phrase of aircraftDisplay(text)) {
     if (!display.includes(phrase)) display.push(phrase);
   }
   return { display, restrictions };
