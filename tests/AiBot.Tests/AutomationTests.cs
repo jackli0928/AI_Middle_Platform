@@ -582,6 +582,21 @@ internal static class AutomationTests
             && cargoStep.Calls[0]["origin"].Equals("SZX,CAN")
             && cargoStep.Calls[0]["destination"].Equals("AMS"),
             "真实询价：货交广深无询价词，按 SZX,CAN 双起运地查价");
+        var arrivalDay = new DateOnly(2026, 12, 3);
+        const string arrivalInquiry = "9PLTS /1732KGS /13.12CBM CDG 尺寸大概都是120x80x150-155 周日可以到上海 帮看看是否一批";
+        check(QuoteDeliveryDateResolver.Resolve(arrivalInquiry, arrivalDay) == new DateOnly(2026, 12, 6)
+            && QuoteRouteResolver.ParseOrigins(arrivalInquiry) == "PVG,SHA",
+            "周日可以到上海同时解析为货好日期与起运地 PVG,SHA");
+        var arrivalStep = QuoteDialogue.Apply(new QuoteDialogueState(), arrivalInquiry, new Dictionary<string, object>());
+        check(arrivalStep.Ready && arrivalStep.Calls.Count == 1
+            && arrivalStep.Calls[0]["origin"].Equals("PVG,SHA")
+            && arrivalStep.Calls[0]["destination"].Equals("CDG"),
+            "模型不可用时周日可到上海仍按双机场起运地查价");
+        check(QuoteDeliveryDateResolver.Resolve("周日可以到上海的价格", arrivalDay) is null
+            && QuoteDeliveryDateResolver.Resolve("周日可以飞到上海的价格", arrivalDay) is null
+            && QuoteRouteResolver.ParseOrigins("周日可以到上海的价格") is null
+            && QuoteRouteResolver.ParseOrigins("周日可以飞到上海的价格") is null,
+            "可到上海的价格/可飞到上海的价格仍是目的地询价，不误判起运地和货好时间");
         const string singaporeRequest = "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费";
         const string singaporeCargo = "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号";
         var singaporeFirst = QuoteDialogue.Apply(new QuoteDialogueState(), singaporeRequest, new Dictionary<string, object>());

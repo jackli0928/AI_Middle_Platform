@@ -15,6 +15,11 @@ public static class QuoteDeliveryDateResolver
         RegexOptions.Compiled);
     private static readonly Regex Before = new(@"(?:货(?:物)?(?:好|齐|备好|备齐)?|备货(?:完成)?|交货|出货|提货|到货|cargo\s*ready|ready)(?:时间|日期)?\s*(?:在|于|是|为|到|[:：]|改成|改为|调整到|提前到|推迟到)?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex After = new(@"^\s*(?:货(?:物)?(?:才)?(?:好|齐|备好|备齐)|备好|备齐|ready|提货|可(?:以)?(?:提货|交货|出货|出)|能好|好)(?!时间|日期|吗|么|不)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // "周日可以到上海": the arrival-at-place wording after a weekday is a cargo-ready statement,
+    // not a destination-price inquiry. It must not swallow "可以到上海的价格".
+    private static readonly Regex ReadyToArrive = new(
+        @"^\s*可(?:以)?\s*(?:到|送到|送抵|抵达|运到)\s*[^的\s，,。]{2,4}\s*(?!.*(?:价格|报价|运价|运费))",
+        RegexOptions.Compiled);
     private static readonly Regex AfterPickupPlace = new(@"^\s*(?!(?:如果|假如|可能|预计|预估|暂定|是否|能否|可否))(?:(?:在|于|从)\s*)?[\p{IsCJKUnifiedIdeographs}]{2,10}\s*(?:上门)?提货(?!时间|日期|吗|么|不)", RegexOptions.Compiled);
     private static readonly Regex Tentative = new(@"(?:预计|预估|大约|可能|也许|待定|不确定|暂定|约)\s*(?:货(?:在|好)?\s*)?$|^\s*(?:左右|前后|待定|不确定|吗|？|\?)", RegexOptions.Compiled);
     private static readonly Regex MonthQualifier = new(@"(?:本月|这个月|下月|下个月)\s*$", RegexOptions.Compiled);
@@ -53,7 +58,7 @@ public static class QuoteDeliveryDateResolver
         prefix = before.Length > 24 ? before[^24..] : before;
         var suffix = after.Length > 16 ? after[..16] : after;
         var beforeMatch = Before.Match(prefix);
-        var afterMatch = After.IsMatch(suffix) || AfterPickupPlace.IsMatch(suffix);
+        var afterMatch = After.IsMatch(suffix) || AfterPickupPlace.IsMatch(suffix) || ReadyToArrive.IsMatch(suffix);
         if (!beforeMatch.Success && !afterMatch) return false;
         if (Tentative.IsMatch(prefix) || Tentative.IsMatch(suffix)) return false;
         // A bare "货" before a date is only sufficient when followed by a ready expression.

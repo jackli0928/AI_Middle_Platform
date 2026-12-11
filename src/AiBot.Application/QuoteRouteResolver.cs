@@ -71,6 +71,13 @@ public static class QuoteRouteResolver
     private static readonly Regex NonOriginCityPrefix = new(
         @"(?:到|至|飞往|飞到|发往|发到|前往|去|抵达|货在|货物在|货位于|目的(?:地|港)|不|非|无|别|除了)\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    // "周日可以到上海" is a cargo-ready arrival: the city is an origin the customer can deliver to.
+    // Keep it distinct from "到上海的价格"/"周日可以到上海的价格" (destination inquiry), which stays excluded.
+    private static readonly Regex ArrivalAsOriginPrefix = new(
+        @"(?:可以|能够|能|可|货可|货能|货物可|货物能)\s*(?:到|到达|送到|送抵|抵达|运到)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex PriceInquiryAfterCity = new(
+        @"^\s*(?:的)?\s*(?:价格|报价|运价|运费)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // Single scanner shared by both entry points: collect airport codes for every city that plays the
     // origin role (not preceded by destination / cargo-location / negation wording).
@@ -81,7 +88,10 @@ public static class QuoteRouteResolver
         {
             foreach (Match hit in Regex.Matches(content, Regex.Escape(city)))
             {
-                if (NonOriginCityPrefix.IsMatch(content[..hit.Index])) continue;
+                var before = content[..hit.Index];
+                if (NonOriginCityPrefix.IsMatch(before) && !ArrivalAsOriginPrefix.IsMatch(before)) continue;
+                if (ArrivalAsOriginPrefix.IsMatch(before)
+                    && PriceInquiryAfterCity.IsMatch(content[(hit.Index + hit.Length)..])) continue;
                 codes.AddRange(airports.Split(','));
                 break;
             }
