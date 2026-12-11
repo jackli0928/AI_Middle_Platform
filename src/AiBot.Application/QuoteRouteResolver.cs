@@ -36,6 +36,21 @@ public static class QuoteRouteResolver
     private static readonly Regex AlternativeOriginPair = new(
         @"(?<![A-Za-z])(?<first>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?<separator>\s*(?:[/／,，、]|或者|或|和|与|及)?\s*)(?<second>深圳宝安|广州白云|深圳|广州|SZX|CAN)(?![A-Za-z])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Explicit origin-delivery wording makes the city list an origin even with no "价格/看看" wording.
+    private static readonly Regex OriginDeliveryPrefix = new(
+        @"(?:可|可以|可从|可以从|起运地|出发地|始发地|从|由|货交|交货|交到|送到|货送到)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex OriginDepartureSuffix = new(
+        @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可|飞往|飞到|飞出|机场飞|到|至)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex NegatedOriginPrefix = new(
+        @"(?:不|非|不能|无法)\s*(?:可|可以|从|由)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    // Explicit delivery/origin wording followed by a city, e.g. "货交广深" / "交货北京重庆".
+    // Actual city-to-airport mapping is left to ScanOriginCodes; this only detects the context.
+    private static readonly Regex DeliveryOriginContext = new(
+        @"(?:货交|交货|交到|送到|货送到|起运地|出发地|始发地|从|由)\s*[\u4e00-\u9fff]{2,4}",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // Cities explicitly listed as origins in an inquiry, in any word order.
     // Values may contain multiple airports; "等地" itself adds nothing.
@@ -57,34 +72,10 @@ public static class QuoteRouteResolver
         @"(?:到|至|飞往|飞到|发往|发到|前往|去|抵达|货在|货物在|货位于|目的(?:地|港)|不|非|无|别|除了)\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    public static string? ParseAlternativeOrigins(string content)
+    // Single scanner shared by both entry points: collect airport codes for every city that plays the
+    // origin role (not preceded by destination / cargo-location / negation wording).
+    private static string? ScanOriginCodes(string content)
     {
-        foreach (Match pair in AlternativeOriginPair.Matches(content))
-        {
-            var first = Normalize(pair.Groups["first"].Value);
-            var second = Normalize(pair.Groups["second"].Value);
-            if (first is null || second is null || first == second
-                || first is not ("SZX" or "CAN") || second is not ("SZX" or "CAN")) continue;
-            var before = content[..pair.Index];
-            var after = content[(pair.Index + pair.Length)..];
-            if (Regex.IsMatch(before, @"(?:不|非|不能|无法)\s*(?:可|可以|从|由)\s*$")) continue;
-            var prefix = Regex.IsMatch(before, @"(?:可|可以|可从|可以从|起运地|出发地|始发地|从|由|货交|交货|交到|送到|货送到)\s*$");
-            var suffix = Regex.IsMatch(after, @"^\s*(?:都|均|任一|也)?\s*(?:可|可以|能)?\s*(?:出|发|起运|起飞|都行|均可|到|至|飞往|飞到|飞出|机场飞)");
-            var separator = pair.Groups["separator"].Value.Trim();
-            var explicitChoice = separator is "/" or "／" or "或者" or "或" or "和" or "与" or "及" or "、";
-            var both = Regex.IsMatch(after, @"^\s*(?:都|均|任一)");
-            var adjacent = separator.Length == 0 && !Regex.IsMatch(before, @"(?:货在|货物在|货位于)\s*$");
-            if (prefix || suffix && (explicitChoice || both || adjacent)) return "SZX,CAN";
-        }
-        return null;
-    }
-
-    public static string? ParseListedOrigins(string content)
-    {
-        // A real inquiry is often just cargo figures + origins + destination, with no explicit "价格/看看" wording.
-        // Treat any piece/weight/volume data as inquiry context too, while keeping pure code lists (e.g. "广深北京重庆 MAD") out.
-        if (!InquiryWords.IsMatch(content) && !CargoPiece.IsMatch(content)
-            && !CargoWeight.IsMatch(content) && !CargoVolume.IsMatch(content)) return null;
         var codes = new List<string>();
         foreach (var (city, airports) in ListedOriginAliases)
         {
@@ -98,6 +89,46 @@ public static class QuoteRouteResolver
         var distinct = codes.Distinct(StringComparer.Ordinal).ToArray();
         return distinct.Length > 0 ? string.Join(',', distinct) : null;
     }
+
+    public static string? ParseAlternativeOrigins(string content)
+    {
+        // Narrow path: a "深圳/广州" pair joined by explicit delivery/departure wording.
+        foreach (Match pair in AlternativeOriginPair.Matches(content))
+        {
+            var first = Normalize(pair.Groups["first"].Value);
+            var second = Normalize(pair.Groups["second"].Value);
+            if (first is null || second is null || first == second
+                || first is not ("SZX" or "CAN") || second is not ("SZX" or "CAN")) continue;
+            var before = content[..pair.Index];
+            var after = content[(pair.Index + pair.Length)..];
+            if (NegatedOriginPrefix.IsMatch(before)) continue;
+            var prefix = OriginDeliveryPrefix.IsMatch(before);
+            var suffix = OriginDepartureSuffix.IsMatch(after);
+            var separator = pair.Groups["separator"].Value.Trim();
+            var explicitChoice = separator is "/" or "／" or "或者" or "或" or "和" or "与" or "及" or "、";
+            var both = Regex.IsMatch(after, @"^\s*(?:都|均|任一)");
+            var adjacent = separator.Length == 0 && !Regex.IsMatch(before, @"(?:货在|货物在|货位于)\s*$");
+            if (prefix || suffix && (explicitChoice || both || adjacent)) return "SZX,CAN";
+        }
+        return null;
+    }
+
+    public static string? ParseListedOrigins(string content)
+    {
+        // A real inquiry is often just cargo figures + origins + destination, with no explicit "价格/看看" wording.
+        // Treat any piece/weight/volume data or explicit delivery wording as inquiry context too,
+        // while keeping pure code lists (e.g. "广深北京重庆 MAD") out.
+        if (!InquiryWords.IsMatch(content) && !CargoPiece.IsMatch(content)
+            && !CargoWeight.IsMatch(content) && !CargoVolume.IsMatch(content)
+            && !DeliveryOriginContext.IsMatch(content)) return null;
+        return ScanOriginCodes(content);
+    }
+
+    // Single entry point for listed origins. The narrow pair path wins first (it carries the
+    // "深圳/广州二选一" nuance); otherwise fall through to the unified city-list scanner.
+    // Both entry points delegate to ScanOriginCodes, so city-to-airport mapping lives in one place.
+    public static string? ParseOrigins(string content)
+        => ParseAlternativeOrigins(content) ?? ParseListedOrigins(content);
 
     public static QuoteRoute Parse(string content)
     {
