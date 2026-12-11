@@ -46,6 +46,31 @@ function surchargeDisplay(text) {
   return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
 }
 
+// Packaging restrictions ("限散货", "只接托盘") and negative volume-sharing notes
+// ("不分泡") were previously dropped: cargoSubjects has no packaging topic, and
+// the volume-share regexes require a leading number (e.g. "55分泡"). Like surcharges,
+// they are display-only and appended after the cargo loop so restrictions stay
+// untouched. Segments are split on Chinese commas here only — the main loop keeps
+// its own delimiter so cargo rules see the same context as before.
+const packagingLimit = /(?<!不)(?:仅限|只限|只接|只收|限接|限收|仅接|仅收|限|仅|只)\s*(?:散货|散箱|散装|托盘|卡板|木托盘|塑料托盘)/u;
+const negativeVolumeShare = /(?:不可|不能|不做|不参与|不)\s*(?:拆|分)?\s*泡/u;
+
+function packagingDisplay(text) {
+  const found = new Map();
+  let offset = 0;
+  for (const segment of text.split(/[，,；;\r\n]+/u)) {
+    for (const pattern of [packagingLimit, negativeVolumeShare]) {
+      const match = segment.match(pattern);
+      if (!match) continue;
+      const phrase = match[0].trim();
+      const at = offset + segment.indexOf(phrase);
+      if (!found.has(phrase) || at < found.get(phrase)) found.set(phrase, at);
+    }
+    offset += segment.length + 1;
+  }
+  return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
+}
+
 function splitCargoClauses(part) {
   const markers = [...part.matchAll(cargoClauseStart)].map(match => match.index);
   const cuts = markers.filter(index => index > 0 && cargoSubjects.some(([, pattern]) =>
@@ -75,7 +100,9 @@ export function visibleRemarkDisplay(parsed, inquiry) {
       return [Number.isFinite(volume) && volume > Number(volumeLimit[1])
         ? `${item}（本票${volume}方，超出分泡条件）` : item];
     }
-    if (!cargoAssertion.test(item)) return [item];
+    // Packaging limits and negative volume-share notes contain assertion words
+    // ("限") but no cargo subject; pass them through just like verbatim surcharges.
+    if (packagingLimit.test(item) || negativeVolumeShare.test(item) || !cargoAssertion.test(item)) return [item];
     const topics = cargoSubjects.filter(([, pattern]) => pattern.test(item)).map(([topic]) => topic);
     // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
     return topics.length && topics.some(topic => requested.has(topic)) ? [item] : [];
@@ -167,6 +194,11 @@ export function interpretRemarks(value) {
   // existing display ordering/restrictions are untouched. They carry no cargo
   // assertion words, so visibleRemarkDisplay passes them through as-is.
   for (const phrase of surchargeDisplay(text)) {
+    if (!display.includes(phrase)) display.push(phrase);
+  }
+  // Packaging limits and negative volume-share notes are appended last, so the
+  // existing surcharge order stays untouched and restrictions are unaffected.
+  for (const phrase of packagingDisplay(text)) {
     if (!display.includes(phrase)) display.push(phrase);
   }
   return { display, restrictions };

@@ -182,7 +182,7 @@ const qrRemark = '重货:1>300-2/KG，泡货:分半，交重庆价格，非BSA�
 assert.deepEqual(interpretRemarks(qrRemark).display, ['广深交货+1']);
 const ehuRemark = '货交广深卡车费(平重货1/KG，泡货180/方)(MIN200) +送货费150，泡货不分泡 可收运符合包装说明 PI966/967/969/970二部分锂电池货物 特殊货物单询/备装-2/KG';
 assert.deepEqual(interpretRemarks(ehuRemark).display,
-  ['货交广深卡车费(平重货1/KG，泡货180/方)(MIN200)', '+送货费150']);
+  ['货交广深卡车费(平重货1/KG，泡货180/方)(MIN200)', '+送货费150', '不分泡']);
 assert.equal(interpretRemarks(ehuRemark).restrictions.some(x => /交货|卡车费|送货费/.test(x.evidence ?? '')), false);
 assert.deepEqual(interpretRemarks('交重庆价格，非BSA单点确认，N').display, []);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('55分泡；广深交货+1'), plainInquiry),
