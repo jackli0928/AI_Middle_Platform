@@ -8,6 +8,11 @@ public static class QuoteDeliveryDateResolver
     // Keep the date grammar separate from the cargo-ready context so dimensions, flights and rate expiry are ignored.
     private static readonly Regex Date = new(@"(?<![\dA-Za-z])(?:(?<year>\d{4})\s*(?:年|[-/.])\s*)?(?:(?<month>\d{1,2})\s*(?:月|[-/.])\s*)?(?<day>\d{1,2})\s*(?:号|日)(?!\d)|(?<![\dA-Za-z])(?:(?<numericYear>\d{4})\s*[-/.]\s*)?(?<numericMonth>\d{1,2})\s*[-/.]\s*(?<numericDay>\d{1,2})(?!\d)|(?<![\dA-Za-z])(?:(?<chineseMonth>[一二三四五六七八九十]{1,3})月)?(?<chineseDay>初?[一二三四五六七八九十]{1,3})(?:号|日)", RegexOptions.Compiled);
     private static readonly Regex Relative = new(@"今天|明天|后天|大后天", RegexOptions.Compiled);
+    // Weekday cargo-ready wording: bare "周一" means the nearest upcoming weekday,
+    // while "下周/下个星期" shifts by one ISO week (Monday is the first day).
+    private static readonly Regex Weekday = new(
+        @"(?<shift>下下|下个|下|本|这)?\s*(?:星期|周|礼拜)\s*(?<dow>[一二三四五六日天1-7])",
+        RegexOptions.Compiled);
     private static readonly Regex Before = new(@"(?:货(?:物)?(?:好|齐|备好|备齐)?|备货(?:完成)?|交货|出货|提货|到货|cargo\s*ready|ready)(?:时间|日期)?\s*(?:在|于|是|为|到|[:：]|改成|改为|调整到|提前到|推迟到)?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex After = new(@"^\s*(?:货(?:物)?(?:才)?(?:好|齐|备好|备齐)|备好|备齐|ready|提货|可(?:以)?(?:提货|交货|出货|出)|能好|好)(?!时间|日期|吗|么|不)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex AfterPickupPlace = new(@"^\s*(?!(?:如果|假如|可能|预计|预估|暂定|是否|能否|可否))(?:(?:在|于|从)\s*)?[\p{IsCJKUnifiedIdeographs}]{2,10}\s*(?:上门)?提货(?!时间|日期|吗|么|不)", RegexOptions.Compiled);
@@ -33,6 +38,11 @@ public static class QuoteDeliveryDateResolver
             if (!IsCargoReadyContext(message, match, out _)) continue;
             candidates.Add(today.AddDays(match.Value switch { "今天" => 0, "明天" => 1, "后天" => 2, _ => 3 }));
         }
+        foreach (Match match in Weekday.Matches(message))
+        {
+            if (!IsCargoReadyContext(message, match, out _)) continue;
+            if (ResolveWeekday(match, today) is { } date) candidates.Add(date);
+        }
         return candidates.Distinct().Count() == 1 ? candidates[0] : null;
     }
 
@@ -49,6 +59,26 @@ public static class QuoteDeliveryDateResolver
         // A bare "货" before a date is only sufficient when followed by a ready expression.
         if (beforeMatch.Success && beforeMatch.Value.Trim() is "货" or "货物" && !afterMatch) return false;
         return true;
+    }
+
+    private static DateOnly? ResolveWeekday(Match match, DateOnly today)
+    {
+        var raw = match.Groups["dow"].Value;
+        int target;
+        if (int.TryParse(raw, out var numeric)) target = numeric;
+        else if (raw is "日" or "天") target = 7;
+        else target = "一二三四五六七八九".IndexOf(raw, StringComparison.Ordinal) + 1;
+        if (target is < 1 or > 7) return null;
+
+        // ISO week: Monday is day 1, Sunday is day 7.
+        var isoWeekday = today.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)today.DayOfWeek;
+        var monday = today.AddDays(1 - isoWeekday);
+        var currentWeek = monday.AddDays(target - 1);
+        var shift = match.Groups["shift"].Value;
+        if (shift.StartsWith("下下", StringComparison.Ordinal)) return currentWeek.AddDays(14);
+        if (shift.StartsWith("下", StringComparison.Ordinal)) return currentWeek.AddDays(7);
+        // Bare weekday or "本周/这周": nearest upcoming occurrence, including today.
+        return currentWeek < today ? currentWeek.AddDays(7) : currentWeek;
     }
 
     private static DateOnly? TryResolveDate(Match match, string prefix, DateOnly today)

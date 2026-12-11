@@ -895,7 +895,16 @@ internal static class AutomationTests
             ["货在1月2号好"] = QuoteDeliveryDateResolver.Resolve("货在1月2号好", new DateOnly(2026, 12, 31)) == new DateOnly(2027, 1, 2),
             ["2号货好"] = QuoteDeliveryDateResolver.Resolve("2号货好", new DateOnly(2026, 12, 31)) == new DateOnly(2027, 1, 2),
             ["30号货好"] = QuoteDeliveryDateResolver.Resolve("30号货好", new DateOnly(2026, 2, 28)) == new DateOnly(2026, 3, 30),
-            ["31号货好"] = QuoteDeliveryDateResolver.Resolve("31号货好", new DateOnly(2026, 11, 30)) == new DateOnly(2026, 12, 31)
+            ["31号货好"] = QuoteDeliveryDateResolver.Resolve("31号货好", new DateOnly(2026, 11, 30)) == new DateOnly(2026, 12, 31),
+            ["下周一货好"] = QuoteDeliveryDateResolver.Resolve("下周一货好", quoteDay) == new DateOnly(2026, 12, 7),
+            ["下个星期三货好"] = QuoteDeliveryDateResolver.Resolve("下个星期三货好", quoteDay) == new DateOnly(2026, 12, 9),
+            ["货好时间下周5"] = QuoteDeliveryDateResolver.Resolve("货好时间下周5", quoteDay) == new DateOnly(2026, 12, 11),
+            ["下周日ready"] = QuoteDeliveryDateResolver.Resolve("下周日ready", quoteDay) == new DateOnly(2026, 12, 13),
+            ["下下周一货好"] = QuoteDeliveryDateResolver.Resolve("下下周一货好", quoteDay) == new DateOnly(2026, 12, 14),
+            ["周一货好(最近未来)"] = QuoteDeliveryDateResolver.Resolve("周一货好", quoteDay) == new DateOnly(2026, 12, 7),
+            ["礼拜五可提货(最近未来)"] = QuoteDeliveryDateResolver.Resolve("礼拜五可提货", quoteDay) == new DateOnly(2026, 12, 4),
+            ["下周一(周日基准)"] = QuoteDeliveryDateResolver.Resolve("下周一货好", new DateOnly(2026, 12, 13)) == new DateOnly(2026, 12, 14),
+            ["下周一或者下周三货好(取紧邻货好)"] = QuoteDeliveryDateResolver.Resolve("下周一或者下周三货好", quoteDay) == new DateOnly(2026, 12, 9)
         };
         check(dateChecks.Values.All(x => x), "货好日期统一识别日号、语序、英文 ready 和跨月跨年：" + string.Join("、", dateChecks.Where(x => !x.Value).Select(x => x.Key)));
         check(QuoteDeliveryDateResolver.Resolve("货12月2号好", quoteDay) is null
@@ -908,7 +917,10 @@ internal static class AutomationTests
             && QuoteDeliveryDateResolver.Resolve("明天航班起飞", quoteDay) is null
             && QuoteDeliveryDateResolver.Resolve("11号如果珠海提货", quoteDay) is null
             && QuoteDeliveryDateResolver.Resolve("11号航班，珠海提货", quoteDay) is null
-            && QuoteDeliveryDateResolver.Resolve("5号货好，6号货好", quoteDay) is null,
+            && QuoteDeliveryDateResolver.Resolve("5号货好，6号货好", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("下周一航班起飞", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("周一的价格失效", quoteDay) is null
+            && QuoteDeliveryDateResolver.Resolve("预计下周一货好", quoteDay) is null,
             "不把无关、无效、含糊或冲突的日期填入货好时间");
         var actualReadyDate = QuoteDeliveryDateResolver.Today.AddDays(2);
         var actualReadyInquiry = $"200CARTONS/3200KGS/11.2CBM TO AMS 1:286 货{actualReadyDate.Month}月{actualReadyDate.Day}号好";
@@ -925,6 +937,16 @@ internal static class AutomationTests
             "提货日期与地点相邻时仍透传货好时间，保持原询价航线解析");
         var incorrectModelDate = QuoteDialogue.ParseModelPatch("{\"fields\":{\"delivery_time\":{\"value\":\"2026-12-06\",\"evidence\":\"货12月5号好\"}}}", "货12月5号好");
         check(!incorrectModelDate.ContainsKey("delivery_time"), "模型给出的货好日期与客户原文不一致时拒绝");
+        var weekdayBase = QuoteDeliveryDateResolver.Today;
+        var weekdayIso = weekdayBase.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)weekdayBase.DayOfWeek;
+        var nextMonday = weekdayBase.AddDays(1 - weekdayIso).AddDays(7);
+        var weekdayInquiry = "TO CDG 下周一货好\n10plt/7500kg/120*100*150cm  18CBM  1:416\n要广州方案";
+        var weekdayQuote = QuoteDialogue.Apply(new QuoteDialogueState(), weekdayInquiry, new Dictionary<string, object>());
+        check(weekdayQuote.Ready && weekdayQuote.Calls[0]["delivery_time"].Equals(nextMonday.ToString("yyyy-MM-dd"))
+            && weekdayQuote.Calls[0]["destination"].Equals("CDG") && weekdayQuote.Calls[0]["piece"].Equals(10),
+            "真实询价中的下周一按ISO周折算为货好日期并传给MCP");
+        var weekdayPatch = QuoteDialogue.ParseModelPatch("{\"fields\":{\"delivery_time\":{\"value\":\"" + nextMonday.ToString("yyyy-MM-dd") + "\",\"evidence\":\"下周一货好\"}}}", weekdayInquiry);
+        check(weekdayPatch.ContainsKey("delivery_time"), "模型按ISO周换算的下周一日期与解析器一致时接受");
         var readyDraft = new QuoteDialogueState { Fields = new() { ["delivery_time"] = actualReadyDate.ToString("yyyy-MM-dd") } };
         var withdrawnDate = QuoteDialogue.Apply(readyDraft, "货好时间不确定", new Dictionary<string, object>());
         check(!withdrawnDate.State.Fields.ContainsKey("delivery_time"), "同票撤销货好时间时清理旧日期，避免继续传递过期参数");
