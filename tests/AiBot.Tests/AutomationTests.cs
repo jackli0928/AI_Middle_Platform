@@ -520,6 +520,16 @@ internal static class AutomationTests
             && QuoteRouteResolver.ParseListedOrigins("货在深圳看下MAD价格") is null
             && QuoteRouteResolver.ParseListedOrigins("广深北京重庆 MAD") is null,
             "目的地城市、货在仓库或无询价语境时不误判列举起运地");
+        check(QuoteRouteResolver.ParseListedOrigins("货交广深，到AMS，55件，479KG，2.5cbm，13号货好") == "SZX,CAN"
+            && QuoteRouteResolver.ParseListedOrigins("交货北京重庆，到FRA，20箱3000KGS") == "PEK,PKX,CKG"
+            && QuoteRouteResolver.ParseListedOrigins("深圳到LHR，55件479KG") == "SZX",
+            "货交/交货缩写城市+货物数据但无询价词也识别为列举起运地；单个城市同样识别");
+        const string cargoNoInquiryWord = "货交广深，到AMS，55件，479KG，2.5cbm，13号货好";
+        var cargoStep = QuoteDialogue.Apply(new QuoteDialogueState(), cargoNoInquiryWord, new Dictionary<string, object>());
+        check(cargoStep.Ready && cargoStep.Calls.Count == 1
+            && cargoStep.Calls[0]["origin"].Equals("SZX,CAN")
+            && cargoStep.Calls[0]["destination"].Equals("AMS"),
+            "真实询价：货交广深无询价词，按 SZX,CAN 双起运地查价");
         const string singaporeRequest = "只需要报深圳、广州机场飞到新加坡SIN的空运费即可，不需要考虑始发港和目的港的杂费";
         const string singaporeCargo = "深圳或者广州到新加坡，3托盘/750KG/110*110*155CM，货好时间11号";
         var singaporeFirst = QuoteDialogue.Apply(new QuoteDialogueState(), singaporeRequest, new Dictionary<string, object>());

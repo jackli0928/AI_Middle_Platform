@@ -9,6 +9,8 @@ public static class QuoteRouteResolver
     private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CargoWeight = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex CargoVolume = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:CBM|M3|M³|立方米|立方|方)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CargoPiece = new(@"(?<![\d.])\d+\s*" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex InquiryWords = new(@"价格|仓位|舱位|运价|运费|报价|查价|看看|看下|查下|查一下|报下|报一下|询价", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex KnownPieceUnit = new(@"^" + QuoteInquiryParser.PieceUnitPattern + "$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly HashSet<string> NonAirportTokens = new(["CBM", "KGS", "DHL", "UPS", "EMS", "TNT", "AIR", "ETA", "ETD", "POD", "DDP", "DAP", "FOB", "CIF"], StringComparer.OrdinalIgnoreCase);
     public static bool IsNonAirportToken(string code) => NonAirportTokens.Contains(code);
@@ -79,7 +81,10 @@ public static class QuoteRouteResolver
 
     public static string? ParseListedOrigins(string content)
     {
-        if (!Regex.IsMatch(content, @"价格|仓位|舱位|运价|运费|报价|查价|看看|看下|查下|查一下|报下|报一下|询价")) return null;
+        // A real inquiry is often just cargo figures + origins + destination, with no explicit "价格/看看" wording.
+        // Treat any piece/weight/volume data as inquiry context too, while keeping pure code lists (e.g. "广深北京重庆 MAD") out.
+        if (!InquiryWords.IsMatch(content) && !CargoPiece.IsMatch(content)
+            && !CargoWeight.IsMatch(content) && !CargoVolume.IsMatch(content)) return null;
         var codes = new List<string>();
         foreach (var (city, airports) in ListedOriginAliases)
         {
