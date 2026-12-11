@@ -19,6 +19,45 @@ internal static class AutomationTests
         check(sizeRule.AirlineCode == "QR" && sizeRule.AircraftType == "B777F"
             && sizeRule.LimitType == "door" && !sizeRule.Verified && sizeRule.MaxHeightCm == 315,
             "航司尺寸规则规范化范围与舱门参考资料");
+        var genericPlate = new AirlineSizeRule();
+        genericPlate.Update("", "B-777F", "", "", "", "Q4", "uld", 244, 318, 290, null,
+            false, "", "板尺寸表", null, null, true, true, "freighter");
+        var qrFreighterDoor = new AirlineSizeRule();
+        qrFreighterDoor.Update("QR", "B777F", "", "", "", "主舱门", "door", null, 372, 315, null,
+            false, "", "舱门资料", null, null, true, true, "freighter");
+        var czPassengerDoor = new AirlineSizeRule();
+        czPassengerDoor.Update("CZ", "B777-300ER", "", "", "", "前下舱门", "door", null, 269, 170, null,
+            false, "", "舱门资料", null, null, true, true, "widebody_passenger");
+        var familyPlate = new AirlineSizeRule();
+        familyPlate.Update("", "A330", "", "", "", "PMC", "uld", 318, 244, 239, null,
+            false, "", "板尺寸表", null, null, true, true, "widebody_passenger");
+        var czA330Door = new AirlineSizeRule();
+        czA330Door.Update("CZ", "A330-300", "", "", "", "前下舱门", "door", null, 270, 170, null,
+            false, "", "舱门资料", null, null, true, true, "widebody_passenger");
+        var merged = AirlineAircraftSizeRuleSet.Build([genericPlate, familyPlate, qrFreighterDoor, czPassengerDoor, czA330Door]);
+        check(merged.Count == 3 && merged.Single(x => x.AirlineCode == "QR").GenericUldReferences
+                .Single().Id == genericPlate.Id
+            && merged.Single(x => x.AirlineCode == "QR").AirlineRules.Single().Id == qrFreighterDoor.Id
+            && merged.Single(x => x.AircraftType == "B777-300ER").GenericUldReferences.Count == 0
+            && merged.Single(x => x.AircraftType == "A330-300").GenericUldReferences.Single().Id == familyPlate.Id
+            && genericPlate.AirlineCode == "" && familyPlate.AirlineCode == ""
+            && AirlineAircraftSizeRuleSet.NormalizeAircraftType("B-777F") == "B777F"
+            && AirlineAircraftSizeRuleSet.IsGenericReferenceFor("A330", "A330-300")
+            && AirlineAircraftSizeRuleSet.IsGenericReferenceFor("B-777F", "B777")
+            && !AirlineAircraftSizeRuleSet.IsGenericReferenceFor("B737-800F", "B737-300F")
+            && !AirlineAircraftSizeRuleSet.IsGenericReferenceFor("A330-300", "A330-200"),
+            "航司机型聚合保留原始来源，通用板型按同机型或同系列关联且不混淆客货机");
+        var plateLoad = new AirlineSizeRule();
+        plateLoad.Update("NH", "B787-800", "", "", "", "板型限重", "plate_load",
+            null, null, null, null, false, "", "PMC限重5T；须核对配载条件", null, null,
+            false, true, "widebody_passenger");
+        var plateWeightAsPiece = false;
+        try { plateLoad.Update("NH", "B787-800", "", "", "", "板型限重", "plate_load",
+            null, null, null, 5000, false, "", "PMC限重5T", null, null, false, true,
+            "widebody_passenger"); }
+        catch (ArgumentException) { plateWeightAsPiece = true; }
+        check(plateLoad.LimitType == "plate_load" && plateLoad.MaxPieceKg is null && plateWeightAsPiece,
+            "航司板型总重资料保留原文，禁止误存为单件重量上限");
         var invalidSizeRule = false;
         try { sizeRule.Update("QR", "B777F", "", "", "", "主舱门", "loadable", null, null, null, null,
             false, "javascript:alert(1)", "", null, null, true, true); }
@@ -281,6 +320,19 @@ internal static class AutomationTests
             && !BusinessResultConversation.IsFollowup("为什么天空是蓝色的")
             && !BusinessResultConversation.IsFollowup("总结今天的工作"),
             "结果追问与新的业务操作保持不同路由");
+        check(BusinessResultConversation.IsFollowup("需要上海起运的价格")
+            && BusinessResultConversation.IsFollowup("我只要PVG出发的价格")
+            && BusinessResultConversation.IsFollowup("需要广深起运的运价")
+            && BusinessResultConversation.IsFollowup("只要北京出发的价格")
+            && !BusinessResultConversation.IsFollowup("需要上海起运的价格，55件479KG，2.5cbm")
+            && !BusinessResultConversation.IsFollowup("到上海的价格"),
+            "中文城市起运地筛选走结果通道，带货物数据的完整询价不被误判");
+        check(SavedQuoteSelection.FromOriginsInMessage("需要上海起运的价格").IncludeOrigins.SequenceEqual(["PVG", "SHA"])
+            && SavedQuoteSelection.FromOriginsInMessage("需要广深起运的运价").IncludeOrigins.SequenceEqual(["SZX", "CAN"])
+            && SavedQuoteSelection.FromOriginsInMessage("只要北京出发的价格").IncludeOrigins.SequenceEqual(["PEK", "PKX"])
+            && SavedQuoteSelection.FromOriginsInMessage("到上海的价格").IncludeOrigins.Count == 0
+            && SavedQuoteSelection.FromOriginsInMessage("看看价格").IncludeOrigins.Count == 0,
+            "起运地兜底把中文城市展开为全部机场码，目的地语境不误判");
         check(InformationContextDecision.Parse("{\"resultIndex\":0,\"needsWeb\":true,\"evidence\":\"BR 的 TPE-SIN\"}",
                 "BR 的 TPE-SIN续程是什么机型？", 2) is { ResultIndex: 0, NeedsWeb: true }
             && InformationContextDecision.Parse("{\"resultIndex\":null,\"needsWeb\":false,\"evidence\":\"\"}",

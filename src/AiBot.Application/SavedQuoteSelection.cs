@@ -13,6 +13,27 @@ public sealed record SavedQuoteSelection(
         || IncludeOrigins.Count > 0 || IncludeDestinations.Count > 0 || IncludeRoutes.Count > 0
         || LowestOnly || BaseRateOnly || PlanLimit.HasValue;
 
+    // Deterministic backstop: when the customer names a city as origin (e.g. 上海起运的价格),
+    // expand it to all its airports and merge into includeOrigins so the local filter does not
+    // depend on the extraction model guessing the city→airport mapping or asking a follow-up.
+    public SavedQuoteSelection WithOriginsFromMessage(string message)
+    {
+        var listed = QuoteRouteResolver.ParseOrigins(message);
+        if (listed is null) return this;
+        var extra = listed.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.Trim().ToUpperInvariant())
+            .Where(x => Regex.IsMatch(x, "^[A-Za-z]{3}$"));
+        var merged = IncludeOrigins.Concat(extra)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return this with { IncludeOrigins = merged };
+    }
+
+    public static SavedQuoteSelection FromOriginsInMessage(string message)
+    {
+        var empty = new SavedQuoteSelection([], [], [], [], [], false, false, null, "");
+        return empty.WithOriginsFromMessage(message);
+    }
+
     public IReadOnlyList<string> MissingAirlines(string snapshotJson)
     {
         if (IncludeAirlines.Count == 0) return [];
