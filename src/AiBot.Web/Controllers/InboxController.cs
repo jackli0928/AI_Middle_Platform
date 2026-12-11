@@ -28,6 +28,7 @@ public sealed class InboxController(IInboxService inbox, IRobotService robots, I
         if (message is null) return NotFound();
         ViewBag.AutoReply = await settings.ReplyForMessageAsync(id, ct);
         ViewBag.ApiRequests = await apiRequests.ForMessageAsync(id, ct);
+        ViewBag.QuotePrices = await apiRequests.QuotePricesForMessageAsync(id, ct);
         return View(message);
     }
     [HttpGet] public IActionResult Connections() => Json(connections.GetStates());

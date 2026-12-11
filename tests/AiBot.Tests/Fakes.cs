@@ -58,8 +58,11 @@ public sealed class FakeAccount : IAccountService
 public sealed class FakeApiRequestDetails : IApiRequestDetailsService
 {
     public IReadOnlyList<ApiRequestDisplay> Requests { get; set; } = [];
+    public IReadOnlyList<QuotePriceGroup> QuotePrices { get; set; } = [];
     public Task<IReadOnlyList<ApiRequestDisplay>> ForMessageAsync(Guid messageId, CancellationToken ct) =>
         Task.FromResult(Requests);
+    public Task<IReadOnlyList<QuotePriceGroup>> QuotePricesForMessageAsync(Guid messageId, CancellationToken ct) =>
+        Task.FromResult(QuotePrices);
 }
 public sealed class FakeGateway : IWeComGateway
 {

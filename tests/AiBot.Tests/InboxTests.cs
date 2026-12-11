@@ -71,6 +71,60 @@ internal static class InboxTests
         check(legacy.Count == 1 && legacy[0].Parameters.Contains("\"destination\": \"MAD\"")
             && ApiRequestDisplay.FromLegacyQuote("invalid").Count == 0,
             "旧报价结果回显原请求参数且容忍旧记录损坏");
+
+        const string quotePayload = """
+            [{"request":{"piece":369,"gross_weight":1000,"volume":6,"destination":"MLE","all_content":"MLE <script>alert(1)</script>"},
+              "response":{"status":"quoted","quotes":[
+                {"company_code":"TK","line":"SZX-IST-MLE","price":"102.50","price_unit":"CNY/KG","transfer_fee":2,"fees_remarks":"<script>alert(1)</script>","effect_time":"2025-12-06"},
+                {"company_code":"QR","line":"PVG-DOH-MLE","price":"29.50","price_unit":"CNY/KG","fees_remarks":"平拖+2"},
+                {"company_code":"EK","line":"PVG-DXB-MLE","price":"单询","price_unit":"CNY/KG","density":"1:1","fees_remarks":"单询备注"},
+                {"company_code":"MU","line":"CAN-PVG-MLE","price":"18.50","price_unit":"CNY/KG"}
+              ]}}]
+            """;
+        var groups = QuotePriceDisplay.FromDataJson([quotePayload, "invalid"]);
+        check(groups.Count == 3 && groups[0].Station == "CAN" && groups[1].Station == "PVG"
+            && groups[2].Station == "SZX", "报价按起运站点分组并排序，损坏记录被跳过");
+        check(groups[1].Rows.Count == 2 && groups[1].Rows[0].Carrier == "QR"
+            && groups[1].Rows[1].OnRequest, "组内按底价升序，单询排末位");
+        check(Math.Abs(groups[2].Rows[0].SortPrice - 104.50) < 0.001 && groups[2].Rows[0].Price.Contains("+2"),
+            "底价计入每公斤中转费并展示追加金额");
+        check(QuotePriceDisplay.FromDataJson([quotePayload])[2].Rows[0].Remarks.Contains("<script>"),
+            "备注原文保留，展示时由视图转义");
+        app.ApiRequests.QuotePrices = groups;
+        var rawPriceDetails = await client.GetStringAsync("/Inbox/Details/" + single.Id);
+        var priceDetails = WebUtility.HtmlDecode(rawPriceDetails);
+        check(priceDetails.Contains("返回报价") && priceDetails.Contains("quote-price-group")
+            && priceDetails.Contains("SZX") && priceDetails.Contains("PVG")
+            && priceDetails.Contains("单询") && priceDetails.Contains("+2")
+            && priceDetails.Contains("quote-price on-request")
+            && !rawPriceDetails.Contains("<script>alert(1)</script>")
+            && priceDetails.Contains("<script>alert(1)</script>"),
+            "消息详情展示分组报价且安全转义客户原文");
+        const string mlePayload = """
+            [{"request":{"piece":369,"gross_weight":4491.2,"volume":24.858,"destination":"MLE"},
+              "response":{"status":"quoted","quotes":[
+                {"company_code":"TK","line":"SZX-IST-MLE","price":"102.50","price_unit":"CNY/KG"},
+                {"company_code":"HU","line":"PKX-MLE","price":"15.50","price_unit":"CNY/KG"},
+                {"company_code":"JD","line":"PKX-MLE","price":"17.00","price_unit":"CNY/KG"},
+                {"company_code":"MU","line":"CAN-PVG-MLE","price":"18.50","price_unit":"CNY/KG"},
+                {"company_code":"MU","line":"CAN-PVG-MLE","price":"20.50","price_unit":"CNY/KG"},
+                {"company_code":"QR","line":"CAN-DOH-MLE","price":"25.00","price_unit":"CNY/KG"},
+                {"company_code":"QR","line":"CKG-DOH-MLE","price":"26.00","price_unit":"CNY/KG"},
+                {"company_code":"QR","line":"CKG-DOH-MLE","price":"26.00","price_unit":"CNY/KG"},
+                {"company_code":"QR","line":"PVG-DOH-MLE","price":"29.50","price_unit":"CNY/KG"},
+                {"company_code":"EY","line":"PEK-ICN-MLE","price":"47.70","price_unit":"CNY/KG"},
+                {"company_code":"QR","line":"CAN-DOH-MLE","price":"54.00","price_unit":"CNY/KG"},
+                {"company_code":"EK","line":"PVG-DXB-MLE","price":"单询","price_unit":"CNY/KG","density":"1:1"}
+              ]}}]
+            """;
+        var mleGroups = QuotePriceDisplay.FromDataJson([mlePayload]);
+        check(mleGroups.Count == 6
+            && mleGroups.Select(g => g.Station).SequenceEqual(new[] { "CAN", "CKG", "PEK", "PKX", "PVG", "SZX" })
+            && mleGroups[0].Rows.Count == 4 && mleGroups[1].Rows.Count == 2
+            && mleGroups[4].Rows.Count == 2 && mleGroups[4].Rows[1].OnRequest
+            && mleGroups[5].Rows[0].Carrier == "TK",
+            "昨日 MLE 真实报价按六个起运站点分组、组内底价升序且单询排末");
+        app.ApiRequests.QuotePrices = [];
         var audit = new AiBot.Domain.ApiRequestLog(single.Id, "quote", "get_air_quote", "{\"destination\":\"MAD\"}");
         using (var actual = JsonDocument.Parse("{\"destination\":\"MAD\",\"company_code\":\"CA,O3\",\"cargo_type\":null}"))
             audit.UseQuoteApiParameters(actual.RootElement);

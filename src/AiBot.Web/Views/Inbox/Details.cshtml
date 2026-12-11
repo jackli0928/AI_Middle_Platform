@@ -13,3 +13,14 @@
 <div class="api-request-entry"><div class="auto-reply-mode">@(request.Service == "quote" ? request.Operation == "findPriceInfors" ? "报价后端 API" : "报价 MCP" : "轨迹后台 API") · @request.Operation · @(request.Outcome switch { "succeeded" => "调用完成", "failed" => "调用失败", "rejected" => "参数未通过校验", "unknown" => "结果待核实", "historical" => "历史记录", _ => "已准备调用" }) @if (request.Time is { } time) { <span>· @Display.FullTime(time)</span> }</div><pre class="received-content">@request.Parameters</pre></div>
 }</div></section>
 }
+@{ var quotePrices = ViewBag.QuotePrices as IReadOnlyList<AiBot.Web.Models.QuotePriceGroup>; }
+@if (quotePrices is { Count: > 0 }) {
+<section class="panel inbox-detail"><div class="panel-heading"><div><h2>返回报价</h2><p>按起运站点分组，组内按底价由低到高；点击站点展开该组价格</p></div></div>
+<div class="form-body">@foreach (var group in quotePrices) {
+<details class="quote-price-group"><summary>@group.Station<span>@group.Rows.Count 条报价</span></summary>
+<div class="quote-price-list">@foreach (var row in group.Rows) {
+<div class="quote-price-row"><div class="quote-price-line"><strong>@row.Carrier</strong><span class="quote-route">@row.Route</span>@if (row.Grade.Length > 0) { <span>@row.Grade</span> }@if (row.Density.Length > 0) { <span>@row.Density</span> }<span class="quote-price @(row.OnRequest ? "on-request" : "")">@row.Price</span></div>
+@if (row.Remarks.Length > 0) { <div class="quote-remark">@row.Remarks</div> }</div>
+}</div></details>
+}</div></section>
+}
