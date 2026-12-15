@@ -20,6 +20,17 @@ async Task Reject(Func<Task> action, string message)
 { try { await action(); } catch (ArgumentException) { Check(true, message); return; } throw new Exception("FAIL: " + message); }
 static string Token(string html) => WebUtility.HtmlDecode(Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value);
 
+if (args.Contains("--mail-sorting"))
+{
+    MailSortingTests.RunBookingInstructionChecks(Check);
+    MailSortingTests.RunCrossStationTemplateChecks(Check);
+    await MailSortingTests.RunConfiguredModelChecksAsync(Check);
+    MailSortingRegressionTests.Run(Check);
+    if (args.Contains("--postgres")) await MailSortingRegressionTests.RunDatabaseAsync(Check);
+    Console.WriteLine($"{checks} mail sorting checks passed (synthetic regression; not production accuracy).");
+    return;
+}
+
 if (args.Contains("--freight-knowledge"))
 {
     await FreightKnowledgeTests.RunAsync(Check, Reject);

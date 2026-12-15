@@ -5,7 +5,8 @@ namespace AiBot.Web.Models;
 
 public sealed record MailReviewField(MailField Field, string Group, bool Required, string? ManualValue)
 {
-    public string? RecognizedValue => !Field.HasConflict
+    public bool IsCleared { get; init; }
+    public string? RecognizedValue => !IsCleared && !Field.HasConflict
         ? Field.Candidates.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate.Value))?.Value
         : null;
     public bool HasManualValue => !string.IsNullOrWhiteSpace(ManualValue);
@@ -19,7 +20,7 @@ public sealed record MailReviewField(MailField Field, string Group, bool Require
             var definition = definitions.GetValueOrDefault(field.Key);
             return new MailReviewField(field, definition?.Group ?? "其他字段",
                 category == "request" && definition?.RequiredForBooking == true,
-                mail.Review?.Fields.GetValueOrDefault(field.Key));
+                mail.Review?.Fields.GetValueOrDefault(field.Key)) { IsCleared = mail.Review?.ClearedFields.Contains(field.Key) == true };
         }).ToArray();
     }
 }

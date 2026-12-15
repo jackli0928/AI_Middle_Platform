@@ -63,10 +63,13 @@ public sealed class MailModelSuggestions(HttpClient http, IOptions<MailSortingOp
                     var value = Read(entry, "value");
                     var quote = Read(entry, "quote");
                     if (key == "service" || !fields.TryGetValue(key, out var field) ||
-                        field.Candidates.Count != 0 || !sources.TryGetValue(source, out var original) ||
+                        field.Candidates.Count != 0 || field.HasConflict || !sources.TryGetValue(source, out var original) ||
                         value.Length is 0 or > 1500 || quote.Length is 0 or > 500 ||
                         !original.Contains(quote, StringComparison.Ordinal) || !quote.Contains(value, StringComparison.Ordinal))
                         continue;
+                    var definition = MailFieldCatalog.Fields.First(f => f.Key == key);
+                    value = MailValueNormalizer.Normalize(definition.Kind, value);
+                    if (!MailValueNormalizer.IsValid(definition, value)) continue;
                     fields[key] = field with { Candidates = [new(value, "模型 · " + SourceLabel(source, analysis), quote)] };
                 }
             }

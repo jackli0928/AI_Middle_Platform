@@ -59,6 +59,8 @@
         <div class="mail-body mail-fields">
             <div class="field">
                 <label asp-for="Routes">收件地址路由</label>
+                <label><input asp-for="RouteAsHint" /> 按邮件内容分类（收件地址不锁定分类）</label>
+                <small>启用后仅影响新邮件；历史固定分类保留。人工已保存分类仍优先。</small>
                 <textarea asp-for="Routes" rows="7" maxlength="100000" aria-describedby="routes-help"></textarea>
                 <small id="routes-help">每行填写一个「收件地址 = 分类」。例如 booking&#64;example.com = 订舱申请。分类也可以填「按内容识别」。收件邮箱的固定分类优先。</small>
             </div>
@@ -82,7 +84,9 @@
                     @foreach (var item in Model.Models)
                     { <option value="@item.Id">@item.Name · @item.ModelId</option> }
                 </select>
-                <small id="recognition-model-help">在邮件详情点击「AI 辅助识别」时，系统将当前邮件的部分正文和附件提取文本交给所选接口。</small>
+                <small id="recognition-model-help">共用模型接口配置，但此处独立选择邮件分拣模型。仅发送邮件资料及邮件提示词，不使用机器人会话或机器人模型选择。未选择即关闭邮件 AI，不隐式调用旧本地模型；接口失败保留规则结果。</small>
+                <label><input asp-for="AutoUseRecognitionModel" /> 新邮件入库时自动调用所选模型</label>
+                <small>未启用时，通过详情页「AI 辅助识别」调用。自动调用会增加收件处理耗时。</small>
                 <a asp-controller="AiModels" asp-action="Index">管理 AI 模型接口</a>
             </div>
         </div>

@@ -12,6 +12,8 @@ public sealed record MailRuleSnapshot(
     [property: JsonPropertyName("customer_rules")] Dictionary<string, string> Customers)
 {
     public Guid? RecognitionModelId { get; init; }
+    public bool RouteAsHint { get; init; }
+    public bool AutoUseRecognitionModel { get; init; }
 
     public static MailRuleSnapshot BuiltIn(int volumeDivisor) => new(1, Math.Clamp(volumeDivisor, 1, 999999),
         new()

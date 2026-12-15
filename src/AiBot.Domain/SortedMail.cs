@@ -13,8 +13,16 @@ public sealed record MailAnalysis(string Category, string Body, IReadOnlyList<Ma
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<MailField> BookingFormFields { get; init; } = [];
+    public IReadOnlyList<MailField> AiSuggestions { get; init; } = [];
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+    public int? RuleVersion { get; init; }
+    public Guid? RecognitionModelId { get; init; }
+    public string? PromptVersion { get; init; }
 }
-public sealed record MailReview(string Category, Dictionary<string, string> Fields, bool Confirmed);
+public sealed record MailReview(string Category, Dictionary<string, string> Fields, bool Confirmed)
+{
+    public IReadOnlyList<string> ClearedFields { get; init; } = [];
+}
 public sealed record SortedMail(Guid Id, string Fingerprint, string Subject, string Sender, string Source,
     DateTimeOffset ReceivedAt, int Revision, MailAnalysis Analysis, MailReview? Review);
 public sealed record MailListItem(Guid Id, string Subject, string Sender, string Source, string Category,

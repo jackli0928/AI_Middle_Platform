@@ -140,6 +140,15 @@ internal static class MailSortingTests
             output.Fields[1].Candidates.Single().Value == "99" && output.Fields[2].Candidates.Count == 0 &&
             output.Fields[3].HasConflict && output.Fields[3].Candidates.Count == 0,
             "邮件模型复用所选接口，仅采纳有原文证据的缺失字段并保留规则和人工字段");
+        check(output.AiSuggestions.Any(f => f.Key == "gross") && output.Fields[1].Candidates.Single().Value == "99",
+            "AI 对已有规则值给出独立差异建议，不静默覆盖");
+        client.Output = """
+            {"fields":[{"key":"etd","value":"2026年12月15日","source":"body","quote":"2026年12月15日"}]}
+            """;
+        var dated = baseline with { Body = "2026年12月15日", Fields = [new("etd", "ETD", [])] };
+        var normalized = await suggestions.SuggestAsync(endpoint.Id, mail, dated, null, default);
+        check(normalized.Fields.Single().Candidates.Single().Value == "2026-12-15" &&
+            normalized.Fields.Single().Candidates.Single().Evidence == "2026年12月15日", "模型日期先校验原文再规范化，保留证据");
         client.Output = "bad response";
         var fallback = await suggestions.SuggestAsync(endpoint.Id, mail, baseline, "review", default);
         check(fallback.Engine.Contains("已采用规则结果") && fallback.Category == baseline.Category &&
@@ -203,10 +212,10 @@ internal static class MailSortingTests
         var reviewed = (await sorting.FindAsync(id, default))!;
         check(await sorting.ReanalyzeAsync(reviewed, "测试员", default), "已复核邮件可以重新识别");
         var reanalyzed = (await sorting.FindAsync(id, default))!;
-        check(reanalyzed.Review?.Fields["pieces"] == "11" && reanalyzed.Review.Confirmed &&
+        check(reanalyzed.Review?.Fields["pieces"] == "11" && !reanalyzed.Review.Confirmed &&
             (await sorting.AuditAsync(id, default)).Select(x => x.Action).SequenceEqual(new[] { "重新识别", "确认复核", "收件" }),
-            "重新识别保留人工确认值并记录操作人");
-        var listed = (await sorting.ListAsync("pvg", "request", "true", 1, default)).Single();
+            "重新识别保留人工值并重置复核状态、记录操作人");
+        var listed = (await sorting.ListAsync("pvg", "request", "false", 1, default)).Single();
         check(listed.Summary["origin"] == "PVG" && listed.Summary["destination"] == "LAX" && listed.Summary["pieces"] == "11",
             "待办列表显示航线及人工确认的字段摘要");
         check(listed.Id == id,
@@ -229,8 +238,8 @@ internal static class MailSortingTests
             """.Replace("\n", "\r\n"));
         var followUp = (await sorting.FindAsync(await sorting.ImportAsync(reply, "测试", "测试员", null, default), default))!;
         check(followUp.Analysis.Category == "confirmation" &&
-            followUp.Analysis.Fields.Single(x => x.Key == "gross").Candidates.Any(x => x.Value == "120" && x.Source.Contains("历史往来")),
-            "通过回复头关联已收往来邮件并补齐缺失字段");
+            followUp.Analysis.Fields.Single(x => x.Key == "gross").Candidates.Count == 0,
+            "通过回复头发现历史但缺少同票标识时不继承货量");
 
         var secrets = new SecretProtector(new EphemeralDataProtectionProvider());
         var credentials = new PostgresMailboxCredentials(db, secrets);

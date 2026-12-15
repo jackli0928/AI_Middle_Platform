@@ -34,6 +34,8 @@
                     <input id="mail-field-@field.Key" name="fields[@field.Key]" maxlength="1500"
                         value="@row.ManualValue" placeholder="@(row.RecognizedValue ?? (row.Required ? "请补录" : ""))"
                         list="@(choices.Length > 0 ? $"mail-choices-{field.Key}" : null)" />
+                    <label><input type="checkbox" name="clearedFields" value="@field.Key" checked="@row.IsCleared" /> 明确清空此字段</label>
+                    <small>取消清空并留空输入可恢复自动值；填写内容则保存人工值。</small>
                     @if (choices.Length > 0)
                     {
                         <datalist id="mail-choices-@field.Key">

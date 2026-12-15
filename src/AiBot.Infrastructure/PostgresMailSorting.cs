@@ -27,7 +27,7 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
                 coalesce((review->>'confirmed')::boolean, false) AS confirmed, received_at,
                 (SELECT jsonb_agg(field)::text
                  FROM jsonb_array_elements(analysis->'fields') AS field WHERE field->>'key' = ANY(@summary_keys)),
-                (review->'fields')::text
+                review::text
             FROM ai_bot.sorted_mail
             WHERE (@query = '' OR strpos(lower(subject), lower(@query)) > 0 OR strpos(lower(sender), lower(@query)) > 0)
               AND (@category = '' OR coalesce(review->>'category', analysis->>'category') = @category)
@@ -59,10 +59,13 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
             foreach (var field in JsonSerializer.Deserialize<MailField[]>(analysis, Json) ?? [])
                 if (!field.HasConflict && field.Candidates.FirstOrDefault() is { Value.Length: > 0 } candidate)
                     summary[field.Key] = candidate.Value;
-        if (review is not null)
-            foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string, string>>(review, Json) ?? [])
+        if (review is not null && JsonSerializer.Deserialize<MailReview>(review, Json) is { } manual)
+        {
+            foreach (var (key, value) in manual.Fields)
                 if (SummaryKeys.Contains(key) && !string.IsNullOrWhiteSpace(value))
                     summary[key] = value;
+            foreach (var key in manual.ClearedFields) summary.Remove(key);
+        }
         return summary;
     }
 
@@ -101,8 +104,23 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         if (await FindFingerprintAsync(fingerprint, ct) is { } existing) return existing;
         var id = Guid.NewGuid();
         var snapshot = await ReadRulesAsync(ct);
-        var fixedCategory = MailSorting.Categories.ContainsKey(category ?? "") ? category : await RouteAsync(mime, snapshot, ct);
+        var route = await RouteAsync(mime, snapshot, ct);
+        var fixedCategory = MailSorting.Categories.ContainsKey(category ?? "") ? category : snapshot?.RouteAsHint == true ? null : route;
         var analysis = await AnalyzeAsync(raw, mime, fixedCategory, null, snapshot, ct);
+        if (snapshot is { AutoUseRecognitionModel: true, RecognitionModelId: { } selected } && configuredModel is not null)
+        {
+            try
+            {
+                analysis = await configuredModel.SuggestAsync(selected,
+                    new SortedMail(id, fingerprint, mime.Subject ?? "", mime.From.ToString(), source, DateTimeOffset.UtcNow, 0, analysis, null),
+                    analysis, fixedCategory, ct);
+            }
+            catch (InvalidMailException ex)
+            {
+                analysis = analysis with { Engine = analysis.Engine + " · 自动 AI 不可用，保留规则结果",
+                    Warnings = analysis.Warnings.Append(ex.Message).ToArray() };
+            }
+        }
         await using var transaction = await Connection.BeginTransactionAsync(ct);
         await using var command = new NpgsqlCommand("""
             INSERT INTO ai_bot.sorted_mail (id, fingerprint, subject, sender, source, received_at, original, analysis, fixed_category)
@@ -143,7 +161,7 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         }
         var snapshot = await ReadRulesAsync(ct);
         if (useConfiguredModel && (snapshot?.RecognitionModelId is null || configuredModel is null))
-            throw new InvalidMailException("请先在邮件识别规则中选择可用的 AI 模型接口。");
+            throw new InvalidMailException("请先在邮件识别规则中选择邮件分拣使用的 AI 模型接口。");
         var mime = MailMessageReader.Read(raw);
         var analysis = await AnalyzeAsync(raw, mime, category, mail.Fingerprint, snapshot, ct, useConfiguredModel);
         if (useConfiguredModel)
@@ -174,29 +192,28 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         var references = mime.References.Reverse().Prepend(mime.InReplyTo).OfType<string>()
             .Where(x => !string.IsNullOrWhiteSpace(x)).Take(20).Select(MessageKey).Distinct().Where(x => x != existing).ToArray();
         List<MailAnalysis> related = [];
-        List<byte[]> relatedOriginals = [];
         if (references.Length > 0)
         {
             await using var command = new NpgsqlCommand("""
-                SELECT analysis::text,
-                    CASE WHEN @include_original AND octet_length(original) <= 4 * 1024 * 1024 THEN original END
+                SELECT analysis::text, review::text
                 FROM ai_bot.sorted_mail WHERE fingerprint = ANY(@refs)
                 ORDER BY array_position(@refs, fingerprint) LIMIT 5
                 """, Connection);
             command.Parameters.AddWithValue("refs", references);
-            command.Parameters.AddWithValue("include_original", legacy is not null &&
-                Path.IsPathFullyQualified(options.Value.PythonExecutable) && Path.IsPathFullyQualified(options.Value.PythonParserDirectory));
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                related.Add(JsonSerializer.Deserialize<MailAnalysis>(reader.GetString(0), Json)!);
-                if (!reader.IsDBNull(1)) relatedOriginals.Add(reader.GetFieldValue<byte[]>(1));
+                var history = JsonSerializer.Deserialize<MailAnalysis>(reader.GetString(0), Json)!;
+                var review = reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<MailReview>(reader.GetString(1), Json);
+                related.Add(MailEffectiveFields.ForHistory(history, review));
             }
         }
         var subject = MailMessageReader.Trim(mime.Subject, 1000);
         var result = MailSortingRules.Analyze(subject, MailMessageReader.Body(mime), MailMessageReader.Previews(mime),
             references, category, related, snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000), snapshot);
-        var original = legacy is null ? null : await legacy.AnalyzeAsync(raw, result, category, ct, relatedOriginals, snapshot, allowOllama: !rulesOnly);
+        // Historical originals bypass confirmed-value and shipment identity checks; use guarded native history instead.
+        var original = legacy is null ? null : await legacy.AnalyzeAsync(raw, result, category, ct, null, snapshot,
+            allowOllama: !rulesOnly && snapshot is null);
         var parsed = original ?? result;
         DateOnly? mailDate = mime.Headers.Contains(HeaderId.Date) && mime.Date != DateTimeOffset.MinValue
             ? DateOnly.FromDateTime(mime.Date.Date) : null;
@@ -213,7 +230,9 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
             }
         var resolved = BookingFormPriority.Apply(enriched, bookingForms,
             snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000));
-        return original is not null || rulesOnly ? resolved : await model.SuggestAsync(subject, resolved, category, ct);
+        var final = original is not null || rulesOnly || snapshot is not null
+            ? resolved : await model.SuggestAsync(subject, resolved, category, ct);
+        return final with { RuleVersion = snapshot?.Version };
     }
 
     private async Task<MailRuleSnapshot?> ReadRulesAsync(CancellationToken ct) =>
@@ -255,7 +274,7 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         await using var transaction = await Connection.BeginTransactionAsync(ct);
         var sql = column == "review"
             ? "UPDATE ai_bot.sorted_mail SET review = @value, revision = revision + 1 WHERE id = @id AND revision = @revision"
-            : "UPDATE ai_bot.sorted_mail SET analysis = @value, revision = revision + 1 WHERE id = @id AND revision = @revision";
+            : "UPDATE ai_bot.sorted_mail SET analysis = @value, review = CASE WHEN review IS NULL THEN NULL ELSE jsonb_set(review, '{confirmed}', 'false'::jsonb) END, revision = revision + 1 WHERE id = @id AND revision = @revision";
         await using var command = new NpgsqlCommand(sql, Connection, transaction);
         command.Parameters.AddWithValue("value", NpgsqlDbType.Jsonb, JsonSerializer.Serialize(value, Json));
         command.Parameters.AddWithValue("id", mail.Id);
@@ -268,6 +287,17 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
 
     private async Task AddAuditAsync(NpgsqlTransaction transaction, Guid id, string action, string actor, CancellationToken ct)
     {
+        await using (var snapshot = new NpgsqlCommand("""
+            INSERT INTO ai_bot.mail_sorting_revision (mail_id, revision, analysis, review, action, operator)
+            SELECT id, revision, analysis, review, @action, @actor FROM ai_bot.sorted_mail WHERE id = @id
+            ON CONFLICT (mail_id, revision) DO NOTHING
+            """, Connection, transaction))
+        {
+            snapshot.Parameters.AddWithValue("id", id);
+            snapshot.Parameters.AddWithValue("action", action);
+            snapshot.Parameters.AddWithValue("actor", actor);
+            await snapshot.ExecuteNonQueryAsync(ct);
+        }
         await using var command = new NpgsqlCommand("""
             INSERT INTO ai_bot.mail_audit (mail_id, action, operator) VALUES (@id, @action, @actor)
             """, Connection, transaction);

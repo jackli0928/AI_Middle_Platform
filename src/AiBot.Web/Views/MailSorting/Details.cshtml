@@ -18,6 +18,25 @@
     <a class="button secondary" asp-action="Index">返回待办</a>
 </div>
 <div class="mail-details">
+    @foreach (var warning in mail.Analysis.Warnings)
+    {
+        <p role="status">@warning</p>
+    }
+    @if (mail.Analysis.AiSuggestions.Count > 0)
+    {
+        <section class="panel mail-panel">
+            <h2>AI 差异建议（未覆盖当前值）</h2>
+            <p>请核对来源，并在复核字段中填写确认值。</p>
+            @foreach (var suggestion in mail.Analysis.AiSuggestions)
+            {
+                @foreach (var candidate in suggestion.Candidates)
+                {
+                    <p><strong>@suggestion.Label：@candidate.Value</strong> · @candidate.Source</p>
+                    <blockquote>@candidate.Evidence</blockquote>
+                }
+            }
+        </section>
+    }
     <div class="mail-source-column">
         <section class="panel mail-panel">
             <div class="panel-heading"><h2>邮件原文</h2><a class="button secondary" asp-action="Original" asp-route-id="@mail.Id">下载 .eml</a></div>
@@ -122,7 +141,7 @@
             </div>
             @if (Model.RecognitionModelName is not null)
             {
-                <small id="mail-ai-input-note">仅在点击 AI 辅助识别时，将本邮件的部分正文和附件文本发送给所选模型接口。</small>
+                <small id="mail-ai-input-note">使用邮件规则中选择的模型。启用自动识别时，新邮件也会调用；只发送邮件资料，不使用机器人会话。</small>
             }
         </form>
     </section>

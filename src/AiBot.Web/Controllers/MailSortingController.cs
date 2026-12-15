@@ -136,7 +136,7 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
 
     [HttpPost]
     public async Task<IActionResult> Save(Guid id, int revision, string? category, Dictionary<string, string>? fields,
-        bool confirmed, CancellationToken ct)
+        bool confirmed, CancellationToken ct, List<string>? clearedFields = null)
     {
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
         if (await sorting.FindAsync(id, ct) is not { } mail) return NotFound();
@@ -144,18 +144,21 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         if (!ModelState.IsValid || !MailSorting.Categories.ContainsKey(category ?? ""))
             return ReviewError(id, "请选择有效分类。");
         var edits = new Dictionary<string, string>();
+        var cleared = (clearedFields ?? []).Where(key => key != "service" && mail.Analysis.Fields.Any(f => f.Key == key))
+            .Distinct(StringComparer.Ordinal).ToArray();
         foreach (var field in mail.Analysis.Fields)
         {
             if (field.Key == "service" || fields is null || !fields.TryGetValue(field.Key, out var submitted)) continue;
+            if (cleared.Contains(field.Key)) continue;
             var value = submitted?.Trim();
             if (string.IsNullOrEmpty(value)) continue;
             if (value.Length > 1500) return ReviewError(id, $"“{field.Label}”最多填写 1500 个字。");
             edits.Add(field.Key, value);
         }
         if (confirmed && (category == "review" || mail.Analysis.Fields.Any(f =>
-            f.HasConflict && !edits.ContainsKey(f.Key))))
+            f.HasConflict && !edits.ContainsKey(f.Key) && !cleared.Contains(f.Key))))
             return ReviewError(id, "确认前请选择业务分类，并填写有冲突字段的确认值。");
-        if (!await sorting.ReviewAsync(mail, new(category!, edits, confirmed), Actor, ct)) return Changed(id);
+        if (!await sorting.ReviewAsync(mail, new MailReview(category!, edits, confirmed) { ClearedFields = cleared }, Actor, ct)) return Changed(id);
         TempData["Success"] = confirmed ? "复核已确认。" : "复核已保存。";
         return RedirectToAction(nameof(Details), new { id });
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using AiBot.Domain;
 
 namespace AiBot.Application;
@@ -14,11 +15,20 @@ public static class BookingFormPriority
         if (bookingFields.Count == 0) return analysis;
         var byKey = bookingFields.GroupBy(f => f.Key).ToDictionary(g => g.Key, g => g.ToArray());
         var fields = analysis.Fields.ToDictionary(f => f.Key);
+        var currentBody = Regex.Split(analysis.Body, @"(?im)^(?:>\s*|-----\s*(?:Original Message|原始邮件)|On .{1,200}wrote:|发件人[:：])", RegexOptions.None)[0];
+        var changeContext = analysis.Category is "confirmation" or "exception" ||
+            Regex.IsMatch(currentBody, @"改为|更正|以.{0,12}为准|附件.{0,12}(?:旧|未更新)|修订|revised|amend|replace|outdated", RegexOptions.IgnoreCase);
         foreach (var (key, forms) in byKey)
         {
             if (!fields.TryGetValue(key, out var field)) continue;
             var candidates = forms.SelectMany(f => f.Candidates).ToArray();
             var alternateEvidence = string.Join("\n", forms.Select(f => f.ReviewEvidence).OfType<string>());
+            if (changeContext && candidates.Any(c => field.Candidates.Any(existing => !Equivalent(key, existing.Value, c.Value))))
+            {
+                fields[key] = field with { Candidates = field.Candidates.Concat(candidates).Distinct().ToArray(),
+                    RequiresReview = true, ReviewEvidence = Join(field.ReviewEvidence, "变更或确认场景中正文与托书不一致，请确认有效版本。") };
+                continue;
+            }
             if (forms.Any(f => f.RequiresReview) || candidates.Skip(1).Any(c => !Equivalent(key, c.Value, candidates[0].Value)))
             {
                 fields[key] = field with

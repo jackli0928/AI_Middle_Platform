@@ -16,7 +16,7 @@ public static partial class MailSortingRules
     };
     private static readonly Dictionary<string, MailFieldDefinition> Labels = BuildLabels();
     private static readonly HashSet<string> Schedule = ["carrier", "etd", "flight", "cutoff", "document_cutoff", "cargo_ready"];
-    private static readonly string[] ShipmentIdentity = ["origin", "destination", "mawb", "hawb", "booking"];
+    private static readonly string[] ShipmentIdentity = ["origin", "destination", "mawb", "hawb", "booking", "internal_reference", "reference"];
 
     public static MailAnalysis Analyze(string subject, string body, IReadOnlyList<MailAttachment> attachments,
         IReadOnlyList<string> references, string? fixedCategory, IEnumerable<MailAnalysis> related, decimal volumeDivisor, MailRuleSnapshot? snapshot = null)
@@ -243,6 +243,12 @@ public static partial class MailSortingRules
         if (ShipmentIdentity.Any(key => fields.TryGetValue(key, out var now) &&
             previous.TryGetValue(key, out var old) && !now.Any(a => old.Any(b =>
                 a.Value.Equals(b.Value, StringComparison.OrdinalIgnoreCase))))) return;
+        // A reply chain or the same route is not proof of shipment identity.
+        if (!new[] { "internal_reference", "reference", "mawb", "hawb", "booking" }.Any(key =>
+            fields.TryGetValue(key, out var now) && previous.TryGetValue(key, out var old) &&
+            now.Select(c => c.Value).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 &&
+            old.Select(c => c.Value).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 &&
+            now[0].Value.Equals(old[0].Value, StringComparison.OrdinalIgnoreCase))) return;
         foreach (var (key, candidates) in previous)
         {
             if (category is "confirmation" or "exception" && Schedule.Contains(key)) continue;
