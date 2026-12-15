@@ -1,0 +1,19 @@
+.kb-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.kb-summary>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:15px;box-shadow:var(--shadow)}
+.kb-summary span{display:block;color:var(--muted);font-size:11px}.kb-summary strong{display:block;font-size:25px;color:var(--ink);margin-top:4px}
+.kb-panel{overflow:hidden}.kb-filters{display:flex;flex-wrap:wrap;gap:9px;padding:17px 22px;border-bottom:1px solid var(--line)}
+.kb-filters input{flex:2;min-width:230px}.kb-filters select{flex:1;min-width:120px}
+.kb-table{width:100%;min-width:780px;border-collapse:collapse}.kb-table th,.kb-table td{padding:13px 16px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;font-size:12px}
+.kb-table th{font-size:10px;color:var(--muted);background:#f7faf8}.kb-table td small{display:block;color:var(--muted);margin-top:4px}
+.kb-form{overflow:hidden}.kb-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 20px;padding:22px}
+.kb-form-grid .field{margin:0}.kb-form-grid input,.kb-form-grid select,.kb-form-grid textarea{width:100%}.kb-wide{grid-column:1/-1}
+.kb-subheading{border-top:1px solid var(--line)}.kb-actions{display:flex;gap:9px;align-items:center;justify-content:flex-end}.kb-form>.kb-actions{padding:0 22px 23px}
+.kb-detail-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:16px}
+.kb-body{padding:22px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.8;min-height:160px}
+.kb-meta{display:grid;grid-template-columns:90px 1fr;gap:9px 13px;padding:20px;margin:0;font-size:11px}.kb-meta dt{color:var(--muted)}.kb-meta dd{margin:0;overflow-wrap:anywhere}
+.kb-review-actions{padding:0 20px 20px}.kb-review-actions form{margin:0}.kb-history{margin-top:16px}.kb-history-list{padding:8px 20px 18px}
+.kb-history-list>div{display:flex;gap:14px;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:11px}
+.kb-history-list span{color:var(--muted)}
+.kb-pagination{display:flex;align-items:center;justify-content:center;gap:14px;margin:18px 0;color:var(--muted);font-size:12px}
+@media(max-width:850px){.kb-detail-grid{grid-template-columns:1fr}.kb-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.kb-form-grid{grid-template-columns:1fr;padding:17px}.kb-wide{grid-column:1}.kb-filters{padding:15px}.kb-history-list>div{display:block}}

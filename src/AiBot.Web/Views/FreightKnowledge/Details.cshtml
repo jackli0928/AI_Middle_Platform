@@ -1,0 +1,31 @@
+@model FreightKnowledgeRecord
+@{
+    ViewData["Title"] = Model.Title;
+    ViewData["Module"] = "AI 知识库";
+    var source = ViewBag.Source as FreightKnowledgeRecord;
+    var revisions = ViewBag.Revisions as IReadOnlyList<FreightKnowledgeRevision> ?? [];
+}
+<div class="page-heading"><div><div class="eyebrow">KNOWLEDGE RECORD</div><h1>@Model.Title<span class="heading-dot">.</span></h1>
+    <p>@(Model.Kind == "source" ? "原始资料" : "知识条目") · @Model.Domain · 修订 @Model.Revision · @(Model.Status == "published" ? "已发布" : Model.Status == "retired" ? "已停用" : Model.PublishedRevision is not null ? "待复审（旧版有效）" : "草稿")</p></div>
+    <div class="kb-actions"><a class="button secondary" asp-action="Index">返回列表</a><a class="button primary" asp-action="Edit" asp-route-id="@Model.Id">编辑</a></div></div>
+<div class="kb-detail-grid">
+    <section class="panel"><div class="panel-heading"><div><h2>内容</h2><p>当前修订的内部查询内容</p></div></div>
+        <div class="kb-body">@Model.Body</div></section>
+    <section class="panel"><div class="panel-heading"><div><h2>来源与审核</h2></div></div>
+        <dl class="kb-meta"><dt>运输方式</dt><dd>@Model.TransportMode</dd><dt>内容类型</dt><dd>@Model.KnowledgeType</dd>
+            <dt>国家/地区</dt><dd>@(Model.Jurisdiction.Length > 0 ? Model.Jurisdiction : "未指定")</dd>
+            <dt>适用条件</dt><dd>@(Model.Applicability.Length > 0 ? Model.Applicability : "未指定")</dd>
+            <dt>关联原件</dt><dd>@if (source is not null) { <a class="text-link" asp-action="Details" asp-route-id="@source.Id">@source.Title</a> } else { <span>未关联</span> }</dd>
+            <dt>发布机构</dt><dd>@(Model.SourcePublisher.Length > 0 ? Model.SourcePublisher : "未指定")</dd>
+            <dt>原件位置</dt><dd>@(Model.SourceLocator.Length > 0 ? Model.SourceLocator : "未指定")</dd>
+            <dt>来源链接</dt><dd>@if (Model.SourceUrl.Length > 0) { <a class="text-link" href="@Model.SourceUrl" target="_blank" rel="noopener noreferrer">打开来源</a> } else { <span>无</span> }</dd>
+            <dt>原件文件</dt><dd>@if (Model.StoredFileName.Length > 0) { <a class="text-link" asp-action="Download" asp-route-id="@Model.Id">@Model.OriginalFileName</a> } else { <span>无</span> }</dd>
+            <dt>有效期</dt><dd>@(Model.EffectiveFrom?.ToString("yyyy-MM-dd") ?? "未注明") 至 @(Model.EffectiveTo?.ToString("yyyy-MM-dd") ?? "未注明")</dd>
+            <dt>更新人</dt><dd>@Model.UpdatedBy</dd><dt>审核人</dt><dd>@(Model.ReviewedBy.Length > 0 ? Model.ReviewedBy : "待审核")</dd></dl>
+        <div class="kb-actions kb-review-actions">
+            @if (Model.Status == "draft") { <form asp-action="Publish" method="post"><input type="hidden" name="id" value="@Model.Id"/><button class="button primary" type="submit">审核发布</button></form> }
+            @if (Model.Status == "published") { <form asp-action="Retire" method="post"><input type="hidden" name="id" value="@Model.Id"/><button class="button secondary" type="submit">停用</button></form> }
+        </div></section>
+</div>
+<section class="panel kb-history"><div class="panel-heading"><div><h2>修订记录</h2><p>每次保存和状态变更保留快照</p></div></div>
+    <div class="kb-history-list">@foreach (var revision in revisions) { <div><a class="text-link" asp-action="Revision" asp-route-id="@Model.Id" asp-route-number="@revision.Number"><strong>查看修订 @revision.Number</strong></a><span>@revision.ChangedBy · @revision.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span></div> }</div></section>

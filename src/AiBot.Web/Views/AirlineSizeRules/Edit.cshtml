@@ -38,7 +38,7 @@
     <section class="panel rule-form-section">
         <div class="panel-heading"><div><span class="rule-step">03</span><h2>限制口径和数值</h2><p>单位统一为 cm 和 kg；未知的值保持空白。</p></div></div>
         <div class="rule-form-grid">
-            <div class="field rule-field-wide"><label asp-for="LimitType">资料类型 <b>*</b></label><select asp-for="LimitType" required><option value="door">舱门参考尺寸</option><option value="uld">ULD 参考尺寸</option><option value="loadable">航司确认的单件装载上限</option></select><span class="field-help">只有来源明确写的是单件可装载限制，才选择“单件装载上限”。</span></div>
+            <div class="field rule-field-wide"><label asp-for="LimitType">资料类型 <b>*</b></label><select asp-for="LimitType" required><option value="door">舱门参考尺寸</option><option value="uld">ULD 参考尺寸</option><option value="loadable">航司确认的单件装载上限</option><option value="plate_load">航司板型限重及条件</option></select><span class="field-help">板型限重是集装器或板位的限制。选择此类型时，保持下方货物尺寸、单件重量为空，在来源说明中填写完整的板型、重量和附带条件。</span></div>
             <div class="field"><label asp-for="MaxWidthCm">最大宽度 cm</label><input asp-for="MaxWidthCm" type="number" min="0.001" max="100000" step="any" placeholder="例如 269"/></div>
             <div class="field"><label asp-for="MaxHeightCm">最大高度 cm</label><input asp-for="MaxHeightCm" type="number" min="0.001" max="100000" step="any" placeholder="例如 170"/></div>
             <div class="field"><label asp-for="MaxLengthCm">最大长度 cm</label><input asp-for="MaxLengthCm" type="number" min="0.001" max="100000" step="any" placeholder="来源未写可留空"/></div>

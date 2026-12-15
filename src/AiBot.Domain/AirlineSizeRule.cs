@@ -50,13 +50,20 @@ public sealed class AirlineSizeRule
         if (flightNumber.Length > 0 && (!flightNumber.StartsWith(airlineCode, StringComparison.Ordinal)
             || flightNumber.Length <= 2 || !flightNumber[2..].All(char.IsAsciiLetterOrDigit)))
             throw new ArgumentException("航班号应以当前航司两字码开头，例如 QR818。");
-        if (limitType is not ("door" or "uld" or "loadable")) throw new ArgumentException("限制类型无效。");
+        if (limitType is not ("door" or "uld" or "loadable" or "plate_load")) throw new ArgumentException("限制类型无效。");
         if (aircraftCategory is not ("unspecified" or "widebody_passenger" or "narrowbody_passenger" or "freighter"))
             throw new ArgumentException("机型类别无效。");
         foreach (var value in new[] { maxLengthCm, maxWidthCm, maxHeightCm, maxPieceKg })
             if (value is { } number && (!double.IsFinite(number) || number <= 0 || number > 100000))
                 throw new ArgumentException("尺寸和单件重量必须为正数。");
-        if (maxLengthCm is null && maxWidthCm is null && maxHeightCm is null && maxPieceKg is null)
+        if (limitType == "plate_load")
+        {
+            if (airlineCode.Length == 0 || sourceNote.Length == 0)
+                throw new ArgumentException("航司板型限重必须填写航司和来源中的完整限制条件。");
+            if (maxLengthCm is not null || maxWidthCm is not null || maxHeightCm is not null || maxPieceKg is not null)
+                throw new ArgumentException("板总重不能录入单件重量或货物尺寸字段，请在来源说明保留原始条件。");
+        }
+        else if (maxLengthCm is null && maxWidthCm is null && maxHeightCm is null && maxPieceKg is null)
             throw new ArgumentException("至少填写一项尺寸或单件重量限制。");
         if (validFrom is not null && validTo is not null && validFrom > validTo)
             throw new ArgumentException("失效日期不能早于生效日期。");

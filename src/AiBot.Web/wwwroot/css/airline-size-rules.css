@@ -21,6 +21,14 @@
 .rule-category-heading{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#f4f8f5;border-bottom:1px solid var(--line)}
 .rule-category-heading h3{margin:0;font-size:13px}
 .rule-category-heading span{font-size:11px;color:var(--muted)}
+.rule-category-heading h3 small{font-size:11px;font-weight:400;color:var(--muted);margin-left:8px}
+.rule-plate-list{padding:15px 18px;background:#f8fbf9;border-bottom:1px solid var(--line)}
+.rule-plate-list h4{font-size:12px;margin:0 0 10px;color:var(--ink)}
+.rule-plate-item{display:flex;align-items:flex-start;gap:14px;justify-content:space-between;padding:12px 14px;border:1px solid #dce9df;border-radius:9px;background:#fff;margin-top:8px}
+.rule-plate-item p{font-size:12px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--ink)}
+.rule-plate-item small{display:block;color:var(--muted);font-size:10px;margin-top:6px}
+.rule-plate-item .text-link{flex:none}
+.rule-plate-caution{font-size:11px;color:#805c25;margin:10px 0 0}
 .rule-table{min-width:830px;margin:0}
 .rule-table th{white-space:nowrap}
 .rule-table td{vertical-align:top}

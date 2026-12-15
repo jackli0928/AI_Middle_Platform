@@ -1,0 +1,52 @@
+@model IReadOnlyList<FreightKnowledgeRecord>
+@{
+    ViewData["Title"] = "货代知识库";
+    ViewData["Module"] = "AI 知识库";
+    var domains = new (string Code, string Label)[] {
+        ("general","通用"),("air","空运"),("ocean","海运"),("road","陆运"),
+        ("rail","铁路"),("customs","报关"),("warehouse","仓储"),("trade","贸易"),
+        ("exception","异常处理")
+    };
+}
+<div class="page-heading"><div><div class="eyebrow">FREIGHT KNOWLEDGE</div>
+    <h1>货代知识库<span class="heading-dot">.</span></h1>
+    <p>统一登记资料与知识条目，保留来源、适用范围、版本和审核状态。此页面仅供内部查询。</p></div>
+    <a class="button primary" asp-action="Edit"><svg><use href="#i-plus"/></svg>新增资料或条目</a></div>
+<div class="kb-summary">
+    <div><span>匹配总数</span><strong>@ViewBag.Total</strong></div>
+    <div><span>本页原始资料</span><strong>@Model.Count(x => x.Kind == "source")</strong></div>
+    <div><span>本页知识条目</span><strong>@Model.Count(x => x.Kind == "article")</strong></div>
+    <div><span>本页已发布</span><strong>@Model.Count(x => x.Status == "published")</strong></div>
+</div>
+<section class="panel kb-panel">
+    <div class="panel-heading"><div><h2>资料与条目</h2><p>编辑已发布内容会生成新草稿，需重新审核。</p></div></div>
+    <form method="get" class="kb-filters">
+        <input name="search" value="@ViewBag.Search" placeholder="搜索标题、内容、来源、适用范围" aria-label="关键词"/>
+        <select name="domain" aria-label="业务领域"><option value="">全部领域</option>
+            @foreach (var d in domains) { <option value="@d.Code" selected="@(ViewBag.Domain == d.Code)">@d.Label</option> }
+        </select>
+        <select name="kind" aria-label="资料类型"><option value="">资料与条目</option><option value="source" selected="@(ViewBag.Kind == "source")">原始资料</option><option value="article" selected="@(ViewBag.Kind == "article")">知识条目</option></select>
+        <select name="status" aria-label="状态"><option value="">全部状态</option><option value="draft" selected="@(ViewBag.Status == "draft")">草稿</option><option value="published" selected="@(ViewBag.Status == "published")">已发布</option><option value="retired" selected="@(ViewBag.Status == "retired")">已停用</option></select>
+        <button class="button primary" type="submit">查询</button><a class="button secondary" asp-action="Index">清除</a>
+    </form>
+    @if (Model.Count == 0) { <div class="empty-state large"><h2>暂无匹配内容</h2><p>可以新增原始资料，再据此整理知识条目。</p></div> }
+    else {
+        <div class="table-scroll"><table class="kb-table"><thead><tr><th>标题</th><th>领域 / 方式</th><th>类型</th><th>适用范围</th><th>状态</th><th>更新</th></tr></thead><tbody>
+        @foreach (var x in Model) {
+            <tr><td><a class="text-link" asp-action="Details" asp-route-id="@x.Id"><strong>@x.Title</strong></a><small>@(x.Kind == "source" ? "原始资料" : "知识条目") · 修订 @x.Revision</small></td>
+                <td>@(domains.FirstOrDefault(d => d.Code == x.Domain).Label ?? x.Domain)<small>@x.TransportMode</small></td>
+                <td>@x.KnowledgeType</td><td>@(x.Applicability.Length > 0 ? x.Applicability : "未指定")</td>
+                <td><span class="badge @(x.Status == "published" ? "success" : "neutral")">@(x.Status == "published" ? "已发布" : x.Status == "retired" ? "已停用" : x.PublishedRevision is not null ? "待复审（旧版有效）" : "草稿")</span></td>
+                <td>@x.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td></tr>
+        }
+        </tbody></table></div>
+    }
+</section>
+@if (ViewBag.TotalPages > 1) {
+    <nav class="kb-pagination" aria-label="知识库分页">
+        @if (ViewBag.Page > 1) { <a class="button secondary" asp-action="Index" asp-route-search="@ViewBag.Search" asp-route-domain="@ViewBag.Domain" asp-route-kind="@ViewBag.Kind" asp-route-status="@ViewBag.Status" asp-route-page="@(ViewBag.Page - 1)">上一页</a> }
+        <span>第 @ViewBag.Page / @ViewBag.TotalPages 页</span>
+        @if (ViewBag.Page < ViewBag.TotalPages) { <a class="button secondary" asp-action="Index" asp-route-search="@ViewBag.Search" asp-route-domain="@ViewBag.Domain" asp-route-kind="@ViewBag.Kind" asp-route-status="@ViewBag.Status" asp-route-page="@(ViewBag.Page + 1)">下一页</a> }
+    </nav>
+}
+<div class="inline-note">知识条目必须关联原始资料；已发布仅表示内部审核通过，不表示实时业务承诺。</div>

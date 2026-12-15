@@ -20,6 +20,14 @@ async Task Reject(Func<Task> action, string message)
 { try { await action(); } catch (ArgumentException) { Check(true, message); return; } throw new Exception("FAIL: " + message); }
 static string Token(string html) => WebUtility.HtmlDecode(Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value);
 
+if (args.Contains("--freight-knowledge"))
+{
+    await FreightKnowledgeTests.RunAsync(Check, Reject);
+    if (args.Contains("--postgres")) await FreightKnowledgeTests.RunPostgresAsync(Check);
+    Console.WriteLine($"{checks} freight knowledge checks passed.");
+    return;
+}
+
 await using var factory = new TestApp();
 if (args.Contains("--preview"))
 {
@@ -155,6 +163,7 @@ var invalidModel = await client.PostAsync("/AiModels/Edit", new FormUrlEncodedCo
 Check(!(await invalidModel.Content.ReadAsStringAsync()).Contains("secret-api-key-test"), "模型校验失败时不回显密钥");
 await SessionTests.RunAsync(Check);
 await AutomationTests.RunAsync(Check);
+await FreightKnowledgeTests.RunAsync(Check, Reject);
 using var db = new BotDbContext(new DbContextOptionsBuilder<BotDbContext>().UseNpgsql("Host=localhost;Database=li;Username=postgres", x => x.MigrationsHistoryTable("__EFMigrationsHistory", "ai_bot")).Options);
 Check(!db.Database.HasPendingModelChanges(), "EF 迁移快照与当前 PostgreSQL 模型一致");
 var sql = db.Database.GenerateCreateScript();

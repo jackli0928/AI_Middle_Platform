@@ -1,0 +1,25 @@
+@model FreightKnowledgeRevision
+@using System.Text.Json
+@{
+    using var snapshot = JsonDocument.Parse(Model.SnapshotJson);
+    var data = snapshot.RootElement;
+    string Value(string key) => data.TryGetProperty(key, out var item) && item.ValueKind != JsonValueKind.Null
+        ? item.ToString() : "";
+    ViewData["Title"] = "知识修订 " + Model.Number;
+    ViewData["Module"] = "AI 知识库";
+}
+<div class="page-heading"><div><div class="eyebrow">KNOWLEDGE REVISION</div><h1>修订 @Model.Number<span class="heading-dot">.</span></h1>
+    <p>@Value("Title") · @Model.ChangedBy · @Model.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</p></div>
+    <a class="button secondary" asp-action="Details" asp-route-id="@Model.RecordId">返回当前内容</a></div>
+<div class="kb-detail-grid">
+    <section class="panel"><div class="panel-heading"><div><h2>当时内容</h2><p>只读修订快照</p></div></div>
+        <div class="kb-body">@Value("Body")</div></section>
+    <section class="panel"><div class="panel-heading"><div><h2>修订信息</h2></div></div>
+        <dl class="kb-meta"><dt>状态</dt><dd>@Value("Status")</dd><dt>发布修订</dt><dd>@Value("PublishedRevision")</dd>
+            <dt>业务领域</dt><dd>@Value("Domain")</dd><dt>运输方式</dt><dd>@Value("TransportMode")</dd>
+            <dt>适用范围</dt><dd>@Value("Applicability")</dd><dt>国家/地区</dt><dd>@Value("Jurisdiction")</dd>
+            <dt>来源机构</dt><dd>@Value("SourcePublisher")</dd><dt>来源位置</dt><dd>@Value("SourceLocator")</dd>
+            <dt>来源链接</dt><dd>@Value("SourceUrl")</dd><dt>原件文件</dt><dd>@Value("OriginalFileName")</dd>
+            <dt>文件 SHA-256</dt><dd>@Value("FileSha256")</dd><dt>生效日期</dt><dd>@Value("EffectiveFrom")</dd>
+            <dt>失效日期</dt><dd>@Value("EffectiveTo")</dd><dt>关联来源 ID</dt><dd>@Value("SourceId")</dd></dl></section>
+</div>

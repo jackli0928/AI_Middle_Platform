@@ -10,6 +10,8 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
     public DbSet<AdminUser> Users => Set<AdminUser>();
     public DbSet<ReceivedMessage> ReceivedMessages => Set<ReceivedMessage>();
     public DbSet<KnowledgeEntry> KnowledgeEntries => Set<KnowledgeEntry>();
+    public DbSet<FreightKnowledgeRecord> FreightKnowledgeRecords => Set<FreightKnowledgeRecord>();
+    public DbSet<FreightKnowledgeRevision> FreightKnowledgeRevisions => Set<FreightKnowledgeRevision>();
     public DbSet<AiModelEndpoint> AiModels => Set<AiModelEndpoint>();
     public DbSet<AutoReplyLog> AutoReplies => Set<AutoReplyLog>();
     public DbSet<QuoteDraft> QuoteDrafts => Set<QuoteDraft>();
@@ -69,6 +71,25 @@ public sealed class BotDbContext(DbContextOptions<BotDbContext> options) : DbCon
             b.Property(x => x.Question).HasMaxLength(300); b.Property(x => x.Keywords).HasMaxLength(2000);
             b.Property(x => x.Answer).HasMaxLength(4096); b.Property(x => x.MatchMode).HasMaxLength(10);
             b.HasIndex(x => new { x.RobotId, x.Enabled, x.Priority });
+        });
+        model.Entity<FreightKnowledgeRecord>(b => {
+            b.ToTable("freight_knowledge_records"); b.HasKey(x => x.Id);
+            b.Property(x => x.Kind).HasMaxLength(12); b.Property(x => x.Title).HasMaxLength(240);
+            b.Property(x => x.Domain).HasMaxLength(24); b.Property(x => x.TransportMode).HasMaxLength(20);
+            b.Property(x => x.KnowledgeType).HasMaxLength(20); b.Property(x => x.Jurisdiction).HasMaxLength(100);
+            b.Property(x => x.Applicability).HasMaxLength(500); b.Property(x => x.Body).HasMaxLength(30000);
+            b.Property(x => x.SourcePublisher).HasMaxLength(200); b.Property(x => x.SourceUrl).HasMaxLength(1024);
+            b.Property(x => x.SourceLocator).HasMaxLength(300); b.Property(x => x.OriginalFileName).HasMaxLength(240);
+            b.Property(x => x.StoredFileName).HasMaxLength(80); b.Property(x => x.FileSha256).HasMaxLength(64);
+            b.Property(x => x.Status).HasMaxLength(16); b.Property(x => x.UpdatedBy).HasMaxLength(80);
+            b.Property(x => x.ReviewedBy).HasMaxLength(80);
+            b.HasIndex(x => new { x.Domain, x.Status, x.UpdatedAt });
+            b.HasIndex(x => x.SourceId);
+        });
+        model.Entity<FreightKnowledgeRevision>(b => {
+            b.ToTable("freight_knowledge_revisions"); b.HasKey(x => x.Id);
+            b.Property(x => x.ChangedBy).HasMaxLength(80);
+            b.HasIndex(x => new { x.RecordId, x.Number }).IsUnique();
         });
         model.Entity<AiModelEndpoint>(b => {
             b.ToTable("ai_models"); b.HasKey(x => x.Id);

@@ -47,18 +47,37 @@ public sealed class AirlineSizeRulesController(BotDbContext db) : Controller
     public async Task<IActionResult> Index(string? airline, string? category, string? aircraft, string? flight,
         string? origin, string? destination, string? limitType, CancellationToken ct)
     {
-        var query = db.AirlineSizeRules.AsNoTracking().AsQueryable();
-        if (!string.IsNullOrWhiteSpace(airline)) query = query.Where(x => x.AirlineCode == airline.Trim().ToUpper());
-        if (!string.IsNullOrWhiteSpace(category)) query = query.Where(x => x.AircraftCategory == category);
-        if (!string.IsNullOrWhiteSpace(aircraft)) query = query.Where(x => x.AircraftType.Contains(aircraft.Trim().ToUpper()));
-        if (!string.IsNullOrWhiteSpace(flight)) query = query.Where(x => x.FlightNumber.Contains(flight.Trim().ToUpper()));
-        if (!string.IsNullOrWhiteSpace(origin)) query = query.Where(x => x.Origin == origin.Trim().ToUpper());
-        if (!string.IsNullOrWhiteSpace(destination)) query = query.Where(x => x.Destination == destination.Trim().ToUpper());
-        if (!string.IsNullOrWhiteSpace(limitType)) query = query.Where(x => x.LimitType == limitType);
+        var airlineFilter = airline?.Trim().ToUpperInvariant();
+        var aircraftFilter = aircraft?.Trim().ToUpperInvariant();
+        var flightFilter = flight?.Trim().ToUpperInvariant();
+        var originFilter = origin?.Trim().ToUpperInvariant();
+        var destinationFilter = destination?.Trim().ToUpperInvariant();
+        var hasRouteFilter = !string.IsNullOrEmpty(flightFilter) || !string.IsNullOrEmpty(originFilter)
+            || !string.IsNullOrEmpty(destinationFilter);
+        // Source rows stay intact. Generic plates join the same aircraft type or a broader
+        // family within the same category; neither match makes them airline-approved limits.
+        var source = await db.AirlineSizeRules.AsNoTracking().ToListAsync(ct);
+        var groups = AirlineAircraftSizeRuleSet.Build(source)
+            .Where(x => string.IsNullOrEmpty(airlineFilter) || x.AirlineCode == airlineFilter)
+            .Where(x => string.IsNullOrEmpty(category) || x.AircraftCategory == category)
+            .Where(x => string.IsNullOrEmpty(aircraftFilter) ||
+                x.AircraftType.Contains(aircraftFilter, StringComparison.OrdinalIgnoreCase))
+            .Select(x => {
+                bool RouteMatches(AirlineSizeRule rule) =>
+                    (string.IsNullOrEmpty(flightFilter) || rule.FlightNumber.Contains(flightFilter, StringComparison.Ordinal))
+                    && (string.IsNullOrEmpty(originFilter) || rule.Origin == originFilter)
+                    && (string.IsNullOrEmpty(destinationFilter) || rule.Destination == destinationFilter);
+                var routeRules = x.AirlineRules.Where(RouteMatches).ToList();
+                var direct = routeRules.Where(rule => string.IsNullOrEmpty(limitType) || rule.LimitType == limitType).ToList();
+                var plates = (string.IsNullOrEmpty(limitType) || limitType == "uld")
+                    && (!hasRouteFilter || routeRules.Count > 0) ? x.GenericUldReferences : [];
+                return x.Select(direct, plates);
+            })
+            .Where(x => x.AirlineRules.Count > 0 || x.GenericUldReferences.Count > 0)
+            .ToList();
         ViewBag.Airline = airline; ViewBag.Category = category; ViewBag.Aircraft = aircraft; ViewBag.Flight = flight;
         ViewBag.Origin = origin; ViewBag.Destination = destination; ViewBag.LimitType = limitType;
-        return View(await query.OrderBy(x => x.AirlineCode).ThenBy(x => x.AircraftType)
-            .ThenBy(x => x.FlightNumber).ThenByDescending(x => x.UpdatedAt).Take(500).ToListAsync(ct));
+        return View(groups);
     }
 
     [HttpGet]

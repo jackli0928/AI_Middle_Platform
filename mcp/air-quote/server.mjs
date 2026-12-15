@@ -5,7 +5,7 @@ import { customerCargoRequirement, interpretRemarks, remarkApplicability,
   visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
 
 const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
-const noQuotes = { status: 'no_quotes', customerReply: '当前条件下暂无运价', quotes: [] };
+const noQuotes = { status: 'no_quotes', customerReply: '运价系统未匹配到运价，请咨询航线获取价格，谢谢！', quotes: [] };
 const packingAliases = new Map([
   ['托盘', ['PLT', 'PLTS', 'pallet', 'pallets', '托', '托盘', '木托盘', '塑料托盘']],
   ['卡板', ['卡板']],

@@ -1,0 +1,38 @@
+@model AiBot.Web.Controllers.FreightKnowledgeInput
+@{
+    ViewData["Title"] = Model.Id is null ? "新增知识内容" : "编辑知识内容";
+    ViewData["Module"] = "AI 知识库";
+    var sources = ViewBag.Sources as IReadOnlyList<FreightKnowledgeRecord> ?? [];
+    var domains = new (string Code, string Label)[] {
+        ("general","通用"),("air","空运"),("ocean","海运"),("road","陆运"),
+        ("rail","铁路"),("customs","报关"),("warehouse","仓储"),("trade","贸易"),
+        ("exception","异常处理")
+    };
+}
+<div class="page-heading"><div><div class="eyebrow">KNOWLEDGE EDITOR</div><h1>@ViewData["Title"]<span class="heading-dot">.</span></h1>
+    <p>先登记来源，再将核实后的内容整理为知识条目。</p></div><a class="button secondary" asp-action="Index">返回列表</a></div>
+<form asp-action="Edit" method="post" enctype="multipart/form-data" class="panel kb-form" data-submit-lock>
+    <div class="panel-heading"><div><h2>内容与适用范围</h2><p>保存后为草稿，发布需在详情页审核。</p></div></div>
+    <div asp-validation-summary="All" class="validation-summary" role="alert"></div><input asp-for="Id" type="hidden"/>
+    <div class="kb-form-grid">
+        <div class="field"><label asp-for="Kind">内容类别 *</label><select asp-for="Kind"><option value="source">原始资料</option><option value="article">知识条目</option></select></div>
+        <div class="field"><label asp-for="Title">标题 *</label><input asp-for="Title" required maxlength="240"/></div>
+        <div class="field"><label asp-for="Domain">业务领域 *</label><select asp-for="Domain">@foreach (var d in domains) { <option value="@d.Code">@d.Label</option> }</select></div>
+        <div class="field"><label asp-for="TransportMode">运输方式 *</label><select asp-for="TransportMode"><option value="multimodal">多式联运/不限</option><option value="air">空运</option><option value="ocean">海运</option><option value="road">陆运</option><option value="rail">铁路</option></select></div>
+        <div class="field"><label asp-for="KnowledgeType">内容类型 *</label><select asp-for="KnowledgeType"><option value="reference">参考资料</option><option value="faq">常见问答</option><option value="sop">操作流程</option><option value="rule">业务规则</option><option value="glossary">术语解释</option></select></div>
+        <div class="field"><label asp-for="Jurisdiction">适用国家/地区</label><input asp-for="Jurisdiction" maxlength="100" placeholder="留空表示未限定，不代表全球适用"/></div>
+        <div class="field kb-wide"><label asp-for="Applicability">适用条件</label><input asp-for="Applicability" maxlength="500" placeholder="例如：深圳出口、指定航司、特定货型"/></div>
+        <div class="field kb-wide"><label asp-for="Body">内容正文 / 资料摘要 *</label><textarea asp-for="Body" rows="12" maxlength="30000" placeholder="写明适用范围、步骤、限制和需要人工确认的边界"></textarea></div>
+    </div>
+    <div class="panel-heading kb-subheading"><div><h2>来源与有效期</h2><p>知识条目关联原始资料；资料可附文件或链接。</p></div></div>
+    <div class="kb-form-grid">
+        <div class="field kb-wide"><label asp-for="SourceId">关联原始资料（知识条目必填）</label><select asp-for="SourceId"><option value="">未关联</option>@foreach (var x in sources) { <option value="@x.Id">@x.Title (@x.Status)</option> }</select></div>
+        <div class="field"><label asp-for="SourcePublisher">发布机构 / 资料提供方</label><input asp-for="SourcePublisher" maxlength="200"/></div>
+        <div class="field"><label asp-for="SourceLocator">原件位置</label><input asp-for="SourceLocator" maxlength="300" placeholder="例如：第 4 页、Sheet2 第 18 行"/></div>
+        <div class="field kb-wide"><label asp-for="SourceUrl">来源链接</label><input asp-for="SourceUrl" type="url" maxlength="1024"/></div>
+        <div class="field kb-wide"><label asp-for="File">原件文件（仅原始资料）</label><input asp-for="File" type="file" accept=".pdf,.docx,.xlsx,.xls,.txt,.md"/><small>PDF、Word、Excel、文本；最多 50 MB。重新上传会生成新的修订记录。</small></div>
+        <div class="field"><label asp-for="EffectiveFrom">生效日期</label><input asp-for="EffectiveFrom" type="date"/></div>
+        <div class="field"><label asp-for="EffectiveTo">失效日期</label><input asp-for="EffectiveTo" type="date"/></div>
+    </div>
+    <div class="kb-actions"><a class="button secondary" asp-action="Index">取消</a><button class="button primary" type="submit">保存草稿</button></div>
+</form>

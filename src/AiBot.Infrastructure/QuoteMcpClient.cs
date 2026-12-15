@@ -230,7 +230,7 @@ public sealed class QuoteMcpClient(HttpClient http, IConfiguration configuration
 
     private static string NoQuoteReply(JsonElement data) =>
         data.TryGetProperty("customerReply", out var reply) && reply.ValueKind == JsonValueKind.String
-            ? ValidateReply(reply.GetString()) : "当前条件下暂无运价";
+            ? ValidateReply(reply.GetString()) : "运价系统未匹配到运价，请咨询航线获取价格，谢谢！";
 
     private static void ThrowIfToolError(JsonElement payload)
     {

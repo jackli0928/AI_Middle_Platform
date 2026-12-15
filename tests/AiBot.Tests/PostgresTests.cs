@@ -39,14 +39,26 @@ internal static class PostgresTests
         {
             await using var db = new BotDbContext(options); await db.Database.MigrateAsync();
             check((await db.Database.GetAppliedMigrationsAsync()).SequenceEqual(db.Database.GetMigrations()), "真实 PostgreSQL 空库完整应用全部迁移");
-            check(await db.AirlineSizeRules.CountAsync() == 113
+            check(await db.AirlineSizeRules.CountAsync() == 163
                 && await db.AirlineSizeRules.CountAsync(x => x.Verified && x.LimitType == "door") == 36
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "widebody_passenger") == 5
                 && await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == "EY" && x.AircraftCategory == "narrowbody_passenger") == 6
                 && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "door") == 41
                 && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "uld") == 67
-                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "loadable" && x.AirlineCode.Length > 0) == 5,
-                "航司尺寸库预置 41 条舱门、67 条通用 ULD 板尺寸和 5 条明确单件限重");
+                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "loadable" && x.AirlineCode.Length > 0) == 5
+                && await db.AirlineSizeRules.CountAsync(x => x.LimitType == "plate_load") == 50,
+                "航司尺寸库预置 41 条舱门、67 条通用 ULD 板尺寸、5 条单件限重及 50 条航司机型板型限重来源");
+            check(await db.AirlineSizeRules.Where(x => x.LimitType == "plate_load")
+                    .Select(x => x.AirlineCode).Distinct().CountAsync() == 31
+                && await db.AirlineSizeRules.AnyAsync(x => x.AirlineCode == "NH" && x.AircraftType == "B787-800"
+                    && x.LimitType == "plate_load" && x.SourceNote.Contains("PMC限重5T"))
+                && await db.AirlineSizeRules.AnyAsync(x => x.AirlineCode == "O3" && x.AircraftType == "B767"
+                    && x.SourceNote.Contains("A2L+A2R"))
+                && await db.AirlineSizeRules.AnyAsync(x => x.AirlineCode == "CZ" && x.AircraftType == "B777-200"
+                    && x.SourceNote.Contains("Q4板型两个小边"))
+                && await db.AirlineSizeRules.AnyAsync(x => x.AirlineCode == "FX" && x.AircraftType == ""
+                    && x.LimitType == "plate_load"),
+                "操作指引的 31 个航司和未知机型资料均可追溯，不丢失复杂板位条件");
             check(await db.AirlineSizeRules.CountAsync(x => x.AirlineCode == ""
                     && x.LimitType == "uld" && x.MaxLengthCm > 0 && x.MaxWidthCm > 0 && x.MaxHeightCm > 0
                     && x.SourceNote.Contains("收口高度") && x.Verified && x.Enabled) == 67
