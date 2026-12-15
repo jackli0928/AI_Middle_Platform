@@ -16,7 +16,10 @@ public sealed record MailField(string Key, string Label, IReadOnlyList<MailCandi
     public bool HasConflict => RequiresReview || Candidates.Select(c => c.Value)
         .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
 }
-public sealed record MailAttachment(string Name, string Preview, string? Note);
+public sealed record MailAttachment(string Name, string Preview, string? Note)
+{
+    public bool IsDirect { get; init; } = true;
+}
 public sealed record MailAnalysis(string Category, string Body, IReadOnlyList<MailField> Fields,
     IReadOnlyList<MailAttachment> Attachments, string Engine, IReadOnlyList<string> References)
 {

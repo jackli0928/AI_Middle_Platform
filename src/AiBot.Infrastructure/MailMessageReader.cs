@@ -46,8 +46,11 @@ internal static class MailMessageReader
         return Trim(text, 120_000);
     }
 
-    public static IReadOnlyList<MailAttachment> Previews(MimeMessage mail) => mail.Attachments
-        .Take(MaxAttachments).Select(Preview).ToArray();
+    public static IReadOnlyList<MailAttachment> Previews(MimeMessage mail)
+    {
+        var direct = DirectParts(mail.Body).ToHashSet();
+        return mail.Attachments.Take(MaxAttachments).Select(part => Preview(part) with { IsDirect = direct.Contains(part) }).ToArray();
+    }
 
     public static IEnumerable<MailAttachment> DirectPreviews(MimeMessage mail, IReadOnlyList<MailAttachment> previews)
     {

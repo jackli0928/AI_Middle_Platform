@@ -82,7 +82,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                     !quote.Contains(value, StringComparison.Ordinal))
                     continue;
                 var definition = MailFieldCatalog.Fields.First(f => f.Key == key);
-                value = MailValueNormalizer.Normalize(definition.Kind, value);
+                value = MailValueNormalizer.NormalizeField(definition, value);
                 if (!MailValueNormalizer.IsValid(definition, value)) continue;
 
                 keys.Remove(key);
@@ -113,7 +113,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                     {
                         var key = Read(entry, "key"); var rawValue = Read(entry, "value"); var quote = Read(entry, "quote"); var source = Read(entry, "source");
                         if (!allowedKeys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || rawValue.Length is 0 or > 1500 || !quote.Contains(rawValue, StringComparison.Ordinal)) continue;
-                        var definition = MailFieldCatalog.Fields.First(f => f.Key == key); var value = MailValueNormalizer.Normalize(definition.Kind, rawValue);
+                        var definition = MailFieldCatalog.Fields.First(f => f.Key == key); var value = MailValueNormalizer.NormalizeField(definition, rawValue);
                         if (!MailValueNormalizer.IsValid(definition, value)) continue;
                         verified.Add(new(key, definition.Label, [new(value, "AI票段 · " + labels[source], quote) { RawValue = rawValue, SourceId = source,
                             Start = originals[source].IndexOf(quote, StringComparison.Ordinal), Length = quote.Length }], RequiresReview: true));

@@ -68,7 +68,7 @@ public sealed class MailModelSuggestions(HttpClient http, IOptions<MailSortingOp
                         !original.Contains(quote, StringComparison.Ordinal) || !quote.Contains(value, StringComparison.Ordinal))
                         continue;
                     var definition = MailFieldCatalog.Fields.First(f => f.Key == key);
-                    value = MailValueNormalizer.Normalize(definition.Kind, value);
+                    value = MailValueNormalizer.NormalizeField(definition, value);
                     if (!MailValueNormalizer.IsValid(definition, value)) continue;
                     fields[key] = field with { Candidates = [new(value, "模型 · " + SourceLabel(source, analysis), quote)] };
                 }

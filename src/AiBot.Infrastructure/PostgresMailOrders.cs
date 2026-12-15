@@ -115,7 +115,7 @@ public sealed partial class PostgresMailOrders(BotDbContext db, IMailSorting sor
                 evidence = new(raw, "人工确认", manual);
             evidence ??= mail.Analysis.Fields.FirstOrDefault(f => f.Key == key)?.Candidates.FirstOrDefault(c => MailValueNormalizer.Equivalent(key, c.Value, raw));
             if (evidence is null) throw new InvalidMailException($"{definition.Label}必须从邮件候选或已确认人工值中选择。");
-            var value = MailValueNormalizer.Normalize(definition.Kind, raw);
+            var value = MailValueNormalizer.NormalizeField(definition, raw);
             if (!MailValueNormalizer.IsValid(definition, value)) throw new InvalidMailException($"{definition.Label}格式无效。");
             chosen[key] = new(value, mailId, mailRevision, evidence.Source, evidence.Evidence);
         }

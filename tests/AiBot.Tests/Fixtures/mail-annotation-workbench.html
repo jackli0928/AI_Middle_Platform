@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<title>邮件标注审阅工作台</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.6 system-ui,sans-serif;background:#f3f5f8;color:#18263b;margin:0}header{padding:20px 28px;background:#182c47;color:white}header h1{margin:0;font-size:23px}main{max-width:1500px;margin:auto;padding:20px;display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px}section,aside{background:white;border:1px solid #dbe1e8;border-radius:8px;padding:18px}aside{align-self:start;position:sticky;top:15px;max-height:calc(100vh - 30px);overflow:auto}h2{font-size:18px;margin-top:0}h3{font-size:16px}label{display:block;margin:10px 0}input,select,textarea,button{font:inherit}input,select,textarea{max-width:100%;padding:7px;border:1px solid #aab8c8;border-radius:4px}input[type=text],textarea,.wide{width:100%}textarea{resize:vertical;white-space:pre-wrap}button{border:0;padding:9px 14px;border-radius:5px;background:#224d7b;color:white;cursor:pointer;margin:5px 5px 5px 0}.secondary{background:#e8edf4;color:#182c47}.danger{background:#973d36}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.muted{color:#58697e;font-size:13px}.notice{padding:10px;background:#fff6d9;border-left:4px solid #b88214;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:500px;overflow:auto;background:#f5f7fa;padding:14px;border:1px solid #e0e6ee}#case-list{width:100%;height:min(38vh,360px);min-height:140px}#fields .field-row{border:1px solid #ccd6e2;padding:12px;margin:10px 0;border-radius:6px}.field-row .grid{grid-template-columns:1fr 1fr}.field-row label{margin:6px 0}.sources{margin-bottom:20px}#status{font-weight:600}details{margin:12px 0}input[type=checkbox]{width:auto}#message{min-height:24px;color:#9b3029}@media(max-width:850px){main{display:block}aside{position:static;margin-bottom:16px;max-height:none;overflow:visible}#case-list{height:130px}.grid,.field-row .grid{grid-template-columns:1fr}}
+</style></head><body><header><h1>邮件标注审阅工作台</h1><div>离线审阅，原文只在当前页面内存中使用。下载的审阅包仍含业务资料，请保存在私有目录。</div></header>
+<main><aside><h2>样本</h2><p id="status"></p><select id="case-list" size="12" aria-label="选择样本"></select>
+<button id="previous" class="secondary">上一封</button><button id="next" class="secondary">下一封</button>
+<button id="save">保存本条到内存</button><button id="download">下载审阅JSONL</button>
+<label>继续审阅已有文件<input id="import" type="file" accept=".jsonl,.ndjson,application/json"></label>
+<p class="muted">页面不会自动写磁盘，也不使用浏览器持久存储。关闭前请下载；重新打开时可导入刚才的审阅包。</p><p id="message" role="status"></p></aside>
+<div><section class="sources"><h2 id="subject"></h2><p id="sample-id" class="muted"></p><div class="notice">候选结果不等于标准答案。请核对正文、全部附件和订单归属后填写；看不清或不确定时保留未完成。</div>
+<h3>正文</h3><pre id="body"></pre><label>附件提取文本<select id="attachment" class="wide"></select></label><p id="attachment-note" class="notice" hidden></p><pre id="attachment-text"></pre>
+<details><summary>查看待核对的系统候选（不自动填入答案）</summary><pre id="hints"></pre></details></section>
+<section><h2>人工标准答案</h2><div class="grid"><div><label>分类<select id="category" class="wide"></select></label><label>审阅人<input id="reviewer" type="text" maxlength="80"></label><label>线程分组<input id="thread" type="text" maxlength="200"></label></div>
+<div><label>数据分区<select id="split" class="wide"><option value="test">test（独立测试）</option><option value="dev">dev（开发）</option><option value="train">train（训练）</option></select></label>
+<label>客户/订单分组（每行一个，同票跨线程时填相同值）<textarea id="groups" rows="4" placeholder="例如 客户范围/订单参考号"></textarea></label></div></div>
+<p class="muted">更改分区时，同一线程及同一订单分组的关联样本会一起移动。不同客户的相同编号应使用不同范围前缀。</p>
+<h3>本封应提取的全部字段</h3><label>添加字段<select id="add-key" class="wide"></select></label><button id="add-field" class="secondary">添加一个标准字段</button><div id="fields"></div>
+<label><input id="grouping-reviewed" type="checkbox"> 已核对线程及订单分组，避免同票出现在训练和测试两边</label>
+<label><input id="attachments-reviewed" type="checkbox"> 已核对全部附件原件，包括无法提取文字的附件</label>
+<label><input id="complete" type="checkbox"> 本条分类及全部应提取字段已完整标注，并逐字段核对原文证据</label>
+<p class="muted">保存和下载只是审阅稿。后续冻结工具会再次校验原文、格式、分组和审阅记录；不会直接触发训练、外发或建单。</p></section></div></main>
+<script>
+'use strict';
+let cases=__DATA__;
+const catalog=__CATALOG__;
+const categories=__CATEGORIES__;
+let index=0;
+const $=id=>document.getElementById(id);
+function element(tag,attrs={},text){const e=document.createElement(tag);for(const [k,v]of Object.entries(attrs))e[k]=v;if(text!==undefined)e.textContent=text;return e;}
+function message(text){$('message').textContent=text;}
+function sourceOptions(c){return [['subject','主题'],['body','正文'],...(c.attachments||[]).map((a,i)=>['attachment-'+i,'附件 '+a.name])];}
+function labelWrap(text,input){const label=element('label',{},text);label.append(input);return label;}
+function fieldRow(key,value='',proof={}){
+ const row=element('div',{className:'field-row'});row.dataset.key=key;
+ row.append(element('strong',{},(catalog.find(f=>f.key===key)||{label:key}).label));
+ const grid=element('div',{className:'grid'}),v=element('input',{type:'text',value,maxLength:1500}),raw=element('input',{type:'text',value:proof.rawValue||'',maxLength:1500});
+ v.dataset.role='value';raw.dataset.role='raw';grid.append(labelWrap('标准值（按字段单位）',v),labelWrap('原文值（逐字存在于证据内）',raw));row.append(grid);
+ const source=element('select',{className:'wide'});source.dataset.role='source';for(const [id,title]of sourceOptions(cases[index]))source.append(element('option',{value:id},title));source.value=proof.sourceId||'body';row.append(labelWrap('证据来源',source));
+ const quote=element('textarea',{rows:3,value:proof.quote||'',maxLength:1000});quote.dataset.role='quote';row.append(labelWrap('原文证据（逐字复制）',quote));
+ const derived=element('input',{type:'checkbox',checked:!!proof.derived});derived.dataset.role='derived';row.append(labelWrap('标准值经过推导，无法直接由原文格式转换得出',derived));
+ const note=element('input',{type:'text',value:proof.derivationNote||'',maxLength:1000});note.dataset.role='note';row.append(labelWrap('推导依据（仅推导字段必填）',note));
+ const remove=element('button',{type:'button',className:'danger'},'移除此字段');remove.addEventListener('click',()=>row.remove());row.append(remove);$('fields').append(row);
+}
+function save(validate=false){
+ const c=cases[index];if(!c)return;
+ const expected=Object.create(null),evidence=Object.create(null);
+ for(const row of $('fields').children){const key=row.dataset.key;if(Object.hasOwn(expected,key))throw Error('同一字段重复，请合并后再保存');const read=role=>row.querySelector('[data-role="'+role+'"]').value;
+  expected[key]=read('value').trim();evidence[key]={sourceId:read('source'),rawValue:read('raw').trim(),quote:read('quote'),derived:row.querySelector('[data-role="derived"]').checked,derivationNote:read('note').trim()||null};}
+ let complete=$('complete').checked;const reviewer=$('reviewer').value.trim(),category=$('category').value,groups=$('groups').value.split('\n').map(v=>v.trim()).filter(Boolean),errors=[];
+ if(!reviewer||!category||!$('thread').value.trim()||!$('grouping-reviewed').checked||((c.attachments||[]).length&&!$('attachments-reviewed').checked))errors.push('请填写审阅人、分类并核对分组和附件');
+ if(['request','confirmation','documents','exception'].includes(category)&&!groups.length)errors.push('业务邮件需填写客户/订单分组');
+ for(const [key,value]of Object.entries(expected)){const p=evidence[key],source=p.sourceId==='body'?c.body:p.sourceId==='subject'?c.subject:(c.attachments||[])[Number(p.sourceId.replace('attachment-',''))]?.preview;
+  if(!value||!p.rawValue||!p.quote||typeof source!=='string'||!source.includes(p.quote)||!p.quote.includes(p.rawValue)||(p.derived&&!p.derivationNote))errors.push('字段'+key+'的标准值、原文证据或推导依据不完整');}
+ if(complete&&errors.length){if(validate)throw Error(errors[0]);complete=false;}
+ Object.assign(c,{threadId:$('thread').value.trim(),split:$('split').value,shipmentGroupIds:groups,expectedCategory:category||null,expectedFields:expected,evidence,
+ reviewedBy:reviewer||null,reviewedAt:complete?new Date().toISOString():null,annotationRevision:(c.annotationRevision||0)+1,groupingReviewed:$('grouping-reviewed').checked,attachmentsReviewed:$('attachments-reviewed').checked,fullyAnnotated:complete});
+ // Propagate transitively across known thread/order groups, not only direct neighbors.
+ const moved=new Set([index]);let changed=true;while(changed){changed=false;const threads=new Set([...moved].map(i=>cases[i].threadId.trim().toUpperCase()));const groups=new Set([...moved].flatMap(i=>(cases[i].shipmentGroupIds||[]).map(g=>g.trim().toUpperCase())));
+  cases.forEach((other,i)=>{if(!moved.has(i)&&(threads.has((other.threadId||'').trim().toUpperCase())||(other.shipmentGroupIds||[]).some(g=>groups.has(g.trim().toUpperCase())))){moved.add(i);changed=true;}});}
+ for(const i of moved)cases[i].split=c.split;
+ updateList();
+}
+function updateList(){const list=$('case-list');list.replaceChildren();cases.forEach((c,i)=>list.append(element('option',{value:String(i),selected:i===index},(c.fullyAnnotated?'✓ ':'○ ')+(i+1)+' '+(c.subject||'无主题').slice(0,28))));$('status').textContent=cases.filter(c=>c.fullyAnnotated).length+' / '+cases.length+' 已标记完成';}
+function show(){const c=cases[index];$('subject').textContent=c.subject||'无主题';$('sample-id').textContent='样本 '+c.id;$('body').textContent=c.body||'';
+ $('category').replaceChildren(element('option',{value:''},'请选择分类'));for(const [key,title]of Object.entries(categories))$('category').append(element('option',{value:key},title));$('category').value=c.expectedCategory||'';
+ $('reviewer').value=c.reviewedBy||'';$('thread').value=c.threadId||'';$('split').value=c.split||'test';$('groups').value=(c.shipmentGroupIds||[]).join('\n');$('grouping-reviewed').checked=!!c.groupingReviewed;$('attachments-reviewed').checked=!!c.attachmentsReviewed;$('complete').checked=!!c.fullyAnnotated;
+ $('fields').replaceChildren();for(const [key,value]of Object.entries(c.expectedFields||{}))fieldRow(key,value,(c.evidence||{})[key]||{});
+ $('hints').textContent=JSON.stringify({suggestedCategory:c.suggestedCategory||null,suggestedFields:c.suggestedFields||c.eligibleExtractionFields||{}},null,2);
+ $('attachment').replaceChildren();(c.attachments||[]).forEach((a,i)=>$('attachment').append(element('option',{value:String(i)},a.name)));showAttachment();updateList();message('');}
+function showAttachment(){const a=(cases[index].attachments||[])[Number($('attachment').value)||0];$('attachment-text').textContent=a?a.preview:'无附件';$('attachment-note').hidden=!a?.note;$('attachment-note').textContent=a?.note||'';}
+function navigate(next){try{save(false);index=Math.max(0,Math.min(cases.length-1,next));show();}catch(e){message(e.message);$('case-list').value=String(index);}}
+$('case-list').addEventListener('change',e=>navigate(Number(e.target.value)));$('previous').addEventListener('click',()=>navigate(index-1));$('next').addEventListener('click',()=>navigate(index+1));$('attachment').addEventListener('change',showAttachment);
+$('add-key').replaceChildren();for(const f of catalog)$('add-key').append(element('option',{value:f.key},f.label));$('add-field').addEventListener('click',()=>{const key=$('add-key').value;if([...$('fields').children].some(r=>r.dataset.key===key)){message('此字段已存在');return;}fieldRow(key);});
+$('save').addEventListener('click',()=>{try{save(true);message('已保存在页面内存，请下载审阅包以保留');}catch(e){message(e.message);}});
+$('download').addEventListener('click',()=>{try{save(true);const blob=new Blob([cases.map(c=>JSON.stringify(c)).join('\n')+'\n'],{type:'application/x-ndjson;charset=utf-8'});const url=URL.createObjectURL(blob),a=element('a',{href:url,download:'mail-labels-reviewed.jsonl'});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已请求下载；不完整标注会在冻结时被拒绝');}catch(e){message(e.message);}});
+$('import').addEventListener('change',async e=>{try{const file=e.target.files[0];if(!file)return;const rows=(await file.text()).split(/\r?\n/).filter(s=>s.trim()).map(s=>JSON.parse(s));if(!rows.length||new Set(rows.map(c=>c.id)).size!==rows.length||rows.some(c=>!c.id||typeof c.body!=='string'||typeof c.subject!=='string'))throw Error('审阅文件为空、ID重复或结构无效');cases=rows;index=0;show();}catch(error){message(error.message);}});
+show();
+</script></body></html>

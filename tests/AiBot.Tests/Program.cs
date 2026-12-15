@@ -20,6 +20,26 @@ async Task Reject(Func<Task> action, string message)
 { try { await action(); } catch (ArgumentException) { Check(true, message); return; } throw new Exception("FAIL: " + message); }
 static string Token(string html) => WebUtility.HtmlDecode(Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value);
 
+if (args.Contains("--mail-environment"))
+{
+    await MailEnvironmentRunner.RunAsync(args.Contains("--probe-models"));
+    return;
+}
+
+if (Array.IndexOf(args, "--mail-workbench") is var workbenchIndex && workbenchIndex >= 0)
+{
+    if (workbenchIndex + 2 >= args.Length) throw new ArgumentException("请提供JSONL审阅包和HTML输出路径。");
+    await MailDatasetTools.WorkbenchAsync(args[workbenchIndex + 1], args[workbenchIndex + 2]);
+    return;
+}
+
+if (Array.IndexOf(args, "--mail-freeze") is var freezeIndex && freezeIndex >= 0)
+{
+    if (freezeIndex + 2 >= args.Length) throw new ArgumentException("请提供已审阅JSONL和冻结输出路径。");
+    await MailDatasetTools.FreezeAsync(args[freezeIndex + 1], args[freezeIndex + 2]);
+    return;
+}
+
 if (Array.IndexOf(args, "--mail-corpus") is var corpusIndex && corpusIndex >= 0)
 {
     if (corpusIndex + 2 >= args.Length) throw new ArgumentException("请提供模板目录和私有输出目录。");
@@ -32,7 +52,9 @@ if (Array.IndexOf(args, "--mail-evaluate") is var evaluationIndex && evaluationI
     if (evaluationIndex + 1 >= args.Length) throw new ArgumentException("请提供 JSONL 标注集路径。");
     var rulesIndex = Array.IndexOf(args, "--mail-rules");
     if (rulesIndex >= 0 && rulesIndex + 1 >= args.Length) throw new ArgumentException("请提供邮件规则JSON路径。");
-    await MailEvaluationRunner.RunAsync(args[evaluationIndex + 1], rulesIndex < 0 ? null : args[rulesIndex + 1]);
+    var manifestIndex = Array.IndexOf(args, "--mail-manifest");
+    if (manifestIndex >= 0 && manifestIndex + 1 >= args.Length) throw new ArgumentException("请提供冻结清单路径。");
+    await MailEvaluationRunner.RunAsync(args[evaluationIndex + 1], rulesIndex < 0 ? null : args[rulesIndex + 1], manifestIndex < 0 ? null : args[manifestIndex + 1]);
     return;
 }
 
@@ -42,6 +64,7 @@ if (args.Contains("--mail-sorting"))
     MailSortingTests.RunCrossStationTemplateChecks(Check);
     await MailSortingTests.RunConfiguredModelChecksAsync(Check);
     MailSortingRegressionTests.Run(Check);
+    await MailAnnotationTests.RunAsync(Check);
     if (args.Contains("--postgres")) await MailSortingRegressionTests.RunDatabaseAsync(Check);
     Console.WriteLine($"{checks} mail sorting checks passed (synthetic regression; not production accuracy).");
     return;

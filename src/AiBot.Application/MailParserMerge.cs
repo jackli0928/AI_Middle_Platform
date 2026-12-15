@@ -17,7 +17,7 @@ public static class MailParserMerge
             foreach (var candidate in additional.Candidates.Where(c => !c.Source.StartsWith("历史往来", StringComparison.Ordinal)))
             {
                 if (candidates.Any(c => MailValueNormalizer.Equivalent(field.Key, c.Value, candidate.Value))) continue;
-                var normalized = MailValueNormalizer.Normalize(definition.Kind, candidate.Value);
+                var normalized = MailValueNormalizer.NormalizeField(definition, candidate.Value);
                 var source = sources.FirstOrDefault(s => candidate.Evidence.Length > 0 && s.Value.Contains(candidate.Evidence, StringComparison.Ordinal));
                 var proven = source.Key is not null && candidate.Evidence.Contains(candidate.Value, StringComparison.Ordinal);
                 review |= !proven || !MailValueNormalizer.IsValid(definition, normalized);

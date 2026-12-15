@@ -10,3 +10,5 @@ artifacts/
 .dotnet-cli/
 /output/mail-phase2/corpus/
 /output/mail-phase3/corpus/
+/output/mail-phase4/annotation/
+/output/mail-phase4/corpus/
