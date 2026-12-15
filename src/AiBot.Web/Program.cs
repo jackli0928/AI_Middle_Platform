@@ -48,10 +48,13 @@ builder.Services.AddScoped<TrackingCommandProcessor>();
 builder.Services.AddHostedService<TrackingWorker>();
 builder.Services.AddHostedService<TrackingPollWorker>();
 builder.Services.Configure<MailSortingOptions>(builder.Configuration.GetSection("MailSorting"));
-builder.Services.AddScoped<IMailSorting, PostgresMailSorting>();
+builder.Services.AddScoped<PostgresMailSorting>();
+builder.Services.AddScoped<IMailSorting>(sp => sp.GetRequiredService<PostgresMailSorting>());
+builder.Services.AddScoped<IMailAnalysisJobs>(sp => sp.GetRequiredService<PostgresMailSorting>());
 builder.Services.AddScoped<IMailOrders, PostgresMailOrders>();
 builder.Services.AddScoped<IMailRevisions, PostgresMailRevisions>();
 builder.Services.AddScoped<ConfiguredMailModel>();
+builder.Services.AddHttpClient<MailOcrClient>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<IMailAiCompletionClient, AiCompletionClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<IMailboxCredentials, PostgresMailboxCredentials>();
@@ -60,9 +63,11 @@ builder.Services.AddSingleton<MailboxPoller>();
 builder.Services.AddSingleton<LegacyMailRuleSource>();
 builder.Services.AddScoped<IMailRuleSettings, PostgresMailRuleSettings>();
 builder.Services.AddSingleton<LegacyMailAnalyzer>();
+builder.Services.AddSingleton<IMailParserAdapter>(sp => sp.GetRequiredService<LegacyMailAnalyzer>());
 builder.Services.AddHttpClient<MailModelSuggestions>().ConfigurePrimaryHttpMessageHandler(
     () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHostedService<MailSortingWorker>();
+builder.Services.AddHostedService<MailAnalysisWorker>();
 var protection = builder.Services.AddDataProtection().SetApplicationName("Li.AiBot").PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "App_Data", "keys")));
 if (OperatingSystem.IsWindows()) protection.ProtectKeysWithDpapi();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o => {

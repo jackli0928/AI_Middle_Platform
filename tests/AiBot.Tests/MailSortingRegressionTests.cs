@@ -32,6 +32,8 @@ internal static class MailSortingRegressionTests
             await MailSortingTests.RunPostgresAsync(db, options, check);
             await CheckSelectedModelAsync(db, check);
             await MailOrderTests.RunDatabaseAsync(db, options, check);
+            await MailJobTests.RunAsync(db, options, check);
+            await MailAdvancedTests.RunAsync(db, check);
             await using var revisions = new NpgsqlCommand("SELECT count(*) FROM ai_bot.mail_sorting_revision", (NpgsqlConnection)db.Database.GetDbConnection());
             await db.Database.OpenConnectionAsync();
             check((long)(await revisions.ExecuteScalarAsync())! > 0, "邮件操作在同一事务保存可追溯版本快照");
@@ -104,6 +106,12 @@ internal static class MailSortingRegressionTests
 
     public static void Run(Action<bool, string> check)
     {
+        var native = new MailAnalysis("request", "毛重:300", [new("gross", "毛重", [new("300", "正文", "毛重:300")])], [], "native", []);
+        var legacy = native with { Fields = [new("gross", "毛重", [new("400", "旧解析器", "没有来源的400")])] };
+        var merged = MailParserMerge.Apply(native, legacy);
+        check(merged.Fields.Single().HasConflict && merged.Fields.Single().Candidates.Count == 2, "Python适配候选不会静默替换原生结果，无证据值必须复核");
+        check(MailParserMerge.Apply(native, legacy with { Fields = [new("gross", "毛重", [])] }).Fields.Single().Candidates.Single().Value == "300",
+            "兼容解析器漏字段时保留原生有效候选");
         var initial = new MailAnalysis("request", "取消订舱，同时补充装箱单", [], [], "规则", []);
         var classified = MailIntentRules.Classify(initial, "Re: 订舱申请", "request", "request", "route");
         check(classified.Category == "request" && classified.Classification!.ContentCategory == "exception" &&

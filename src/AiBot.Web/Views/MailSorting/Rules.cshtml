@@ -6,6 +6,7 @@
     <div><h1>邮件识别规则</h1><p>当前版本 @ViewData["RuleVersion"]。保存后应用于新邮件以及后续重新识别。</p></div>
     <a class="button secondary" asp-action="Index">返回待办</a>
     <a class="button secondary" asp-action="RulesExport">导出规则供离线评测</a>
+    <a class="button secondary" asp-action="TrainingReviewExport">导出已复核训练审阅包</a>
 </div>
 <form asp-action="Rules" method="post" class="mail-rules-form">
     <input asp-for="Revision" type="hidden" />
@@ -78,6 +79,8 @@
         <div class="mail-body">
             <div class="field">
                 <label asp-for="RecognitionModelId">邮件识别模型</label>
+                <label asp-for="OcrModelId">附件OCR模型（共用接口配置，需支持图片/PDF）</label>
+                <select asp-for="OcrModelId"><option value="">关闭OCR</option>@if (Model.OcrModelId is { } selectedOcr && Model.Models.All(m => m.Id != selectedOcr)) { <option value="@selectedOcr">原OCR模型不可用，请重新选择</option> }@foreach (var item in Model.Models) { <option value="@item.Id">@item.Name · @item.ModelId</option> }</select>
                 <select asp-for="RecognitionModelId" aria-describedby="recognition-model-help">
                     <option value="">关闭 AI 辅助识别</option>
                     @if (Model.RecognitionModelId is { } selectedModel && Model.Models.All(x => x.Id != selectedModel))
@@ -87,6 +90,8 @@
                 </select>
                 <small id="recognition-model-help">共用模型接口配置，但此处独立选择邮件分拣模型。仅发送邮件资料及邮件提示词，不使用机器人会话或机器人模型选择。未选择即关闭邮件 AI，不隐式调用旧本地模型；接口失败保留规则结果。</small>
                 <label><input asp-for="AutoUseRecognitionModel" /> 新邮件入库时自动调用所选模型</label>
+                <label><input asp-for="AsyncAnalysis" /> 原件先入库，后台异步分析（推荐自动收件使用）</label>
+                <small>启用后导入立即返回待分析邮件；失败可重试。已保存的人工结果不会被过期任务覆盖。旧规则默认保持同步。</small>
                 <small>未启用时，通过详情页「AI 辅助识别」调用。自动调用会增加收件处理耗时。</small>
                 <a asp-controller="AiModels" asp-action="Index">管理 AI 模型接口</a>
             </div>

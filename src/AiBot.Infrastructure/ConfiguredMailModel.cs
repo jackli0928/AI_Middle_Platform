@@ -15,6 +15,10 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         分类可选 request（订舱申请）、confirmation（订舱确认）、documents（文件检查）、exception（异常与变更）、inquiry（询价）、other（其他）。
         提取 keys 允许的字段，不确定则省略。quote 必须逐字出现在指定来源；value 必须逐字出现在 quote 中。
         value 保留原文格式，不要自行规范化日期、单位，不从历史引用中推断当前已确认事实。
+        orderContext 是人工确认关联的订单历史快照，只用于理解上下文，不是本封邮件的当前事实证据。
+        多个订单时不得混合不同订单的字段。所有字段仍必须引用 sources 内当前邮件或附件的原文。
+        若明确涉及多票，额外输出segments数组，每项为{"label":"票段标识","orderId":null,"fields":[字段对象]}。
+        orderId只能为orderContext中已有ID或null。不能确定字段属于哪票时省略，不把同一字段值复制给所有票。
         """;
 
     public async Task<MailAnalysis> SuggestAsync(Guid modelId, SortedMail mail, MailAnalysis analysis,
@@ -28,6 +32,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 mail.Review?.Fields.ContainsKey(f.Key) != true && mail.Review?.ClearedFields.Contains(f.Key) != true)
             .Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
         var canClassify = fixedCategory is null && analysis.Category == "review";
+        var allowedKeys = keys.ToHashSet(StringComparer.Ordinal);
         if (keys.Count == 0 && !canClassify)
             return analysis with { Engine = analysis.Engine + " · 无需 AI 补全" };
 
@@ -37,13 +42,17 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         // Validate against original sources as well, preventing artificial joins from becoming evidence.
         var originals = new Dictionary<string, string> { ["subject"] = mail.Subject, ["body"] = MailIntentRules.CurrentBody(analysis.Body) };
         for (var i = 0; i < analysis.Attachments.Count; i++) originals["attachment-" + i] = analysis.Attachments[i].Preview;
-        analysis = analysis with { Warnings = input.Warnings, RecognitionModelId = modelId, PromptVersion = "mail-v3" };
+        analysis = analysis with { Warnings = input.Warnings, RecognitionModelId = modelId, RecognitionModelName = model.ModelId,
+            ModelConfigUpdatedAt = model.UpdatedAt, PromptVersion = "mail-v4" };
 
         try
         {
             var reply = (await client.CompleteMailAsync(model, Prompt, JsonSerializer.Serialize(new
             {
                 canClassify, sources,
+                orderContext = analysis.OrderContext.Select(o => new { o.OrderId, o.Revision, o.Scope, o.Status,
+                    fields = o.Fields.Where(f => keys.Contains(f.Key)).Take(40).ToDictionary(f => f.Key,
+                        f => new { value = f.Value.Value[..Math.Min(300, f.Value.Value.Length)], f.Value.SourceMailId, f.Value.SourceRevision }) }),
                 keys = MailFieldCatalog.Fields.Where(f => keys.Contains(f.Key)).ToDictionary(f => f.Key, f => f.Label)
             }), ct)).Trim();
             var fence = new string((char)96, 3);
@@ -62,6 +71,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
             }
             var fields = analysis.Fields.ToDictionary(f => f.Key);
             var added = 0;
+            var completedKeys = new List<string>();
             var suggestions = new List<MailField>();
             foreach (var entry in candidates.EnumerateArray().Take(60))
             {
@@ -76,19 +86,52 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 if (!MailValueNormalizer.IsValid(definition, value)) continue;
 
                 keys.Remove(key);
-                var candidate = new MailCandidate(value, "AI · " + labels[Read(entry, "source")], quote);
-                if (fields[key].Candidates.Count > 0 || fields[key].HasConflict)
+                var sourceId = Read(entry, "source");
+                var candidate = new MailCandidate(value, "AI · " + labels[sourceId], quote) { RawValue = Read(entry, "value"), SourceId = sourceId,
+                    Start = originals[sourceId].IndexOf(quote, StringComparison.Ordinal), Length = quote.Length };
+                if (fields[key].Candidates.Count > 0 || fields[key].HasConflict || analysis.OrderContext.Count > 1)
                 {
                     if (!fields[key].Candidates.Any(c => MailValueNormalizer.Equivalent(key, c.Value, value)))
                         suggestions.Add(fields[key] with { Candidates = [candidate], RequiresReview = true });
                     continue;
                 }
                 fields[key] = fields[key] with { Candidates = [candidate] };
+                completedKeys.Add(key);
                 added++;
             }
             var outcome = added == 0 && category == analysis.Category ? "无可采纳结果" : $"补全 {added} 项";
+            var segments = new List<MailOrderSegment>();
+            if (root.TryGetProperty("segments", out var segmentItems) && segmentItems.ValueKind == JsonValueKind.Array)
+                foreach (var item in segmentItems.EnumerateArray().Take(10))
+                {
+                    var label = Read(item, "label").Trim();
+                    if (label.Length is 0 or > 80 || segments.Any(s => s.Label == label) || !item.TryGetProperty("fields", out var segmentFields) || segmentFields.ValueKind != JsonValueKind.Array) continue;
+                    Guid? orderId = Guid.TryParse(Read(item, "orderId"), out var parsedId) ? parsedId : null;
+                    if (orderId is { } target && !analysis.OrderContext.Any(c => c.OrderId == target)) continue;
+                    var verified = new List<MailField>();
+                    foreach (var entry in segmentFields.EnumerateArray().Take(60))
+                    {
+                        var key = Read(entry, "key"); var rawValue = Read(entry, "value"); var quote = Read(entry, "quote"); var source = Read(entry, "source");
+                        if (!allowedKeys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || rawValue.Length is 0 or > 1500 || !quote.Contains(rawValue, StringComparison.Ordinal)) continue;
+                        var definition = MailFieldCatalog.Fields.First(f => f.Key == key); var value = MailValueNormalizer.Normalize(definition.Kind, rawValue);
+                        if (!MailValueNormalizer.IsValid(definition, value)) continue;
+                        verified.Add(new(key, definition.Label, [new(value, "AI票段 · " + labels[source], quote) { RawValue = rawValue, SourceId = source,
+                            Start = originals[source].IndexOf(quote, StringComparison.Ordinal), Length = quote.Length }], RequiresReview: true));
+                    }
+                    if (verified.Count > 0) segments.Add(new(label, orderId, verified.GroupBy(f => f.Key).Select(g => new MailField(g.Key, g.First().Label, g.SelectMany(f => f.Candidates).Distinct().ToArray(), true)).ToArray()));
+                }
+            if (segments.Count > 1)
+            {
+                foreach (var key in completedKeys)
+                {
+                    suggestions.Add(fields[key] with { RequiresReview = true });
+                    fields[key] = analysis.Fields.First(f => f.Key == key);
+                }
+                outcome = "多票字段仅生成建议，未合并填入";
+                analysis = analysis with { Warnings = analysis.Warnings.Append("AI发现多个票段，请分别关联订单并核对，未将票段合并到邮件单组字段。").Distinct().ToArray() };
+            }
             if (category != analysis.Category) outcome += "，已补充分类";
-            return analysis with { Category = category, Fields = analysis.Fields.Select(f => fields[f.Key]).ToArray(), AiSuggestions = suggestions,
+            return analysis with { Category = category, Fields = analysis.Fields.Select(f => fields[f.Key]).ToArray(), AiSuggestions = suggestions, AiSegments = segments,
                 Classification = analysis.Classification is { } classification && canClassify ? classification with {
                     ContentCategory = category, Intents = classification.Intents.Append(category).Distinct().ToArray() } : analysis.Classification,
                 PipelineStages = analysis.PipelineStages.Append("selected-mail-model").ToArray(),

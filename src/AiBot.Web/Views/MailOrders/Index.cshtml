@@ -15,5 +15,5 @@
 <form method="get"><label for="filter">按客户/业务范围精确筛选</label><input id="filter" name="scope" maxlength="150" /><button class="button secondary">查询</button></form>
 <p>显示最近100份草稿。</p>
 <table><thead><tr><th>客户/业务范围</th><th>草稿</th><th>版本</th><th>状态</th></tr></thead><tbody>
-@foreach (var item in Model) { <tr><td>@item.Scope</td><td><a asp-action="Details" asp-route-id="@item.Id">@item.Title</a></td><td>@item.Revision</td><td>@(item.Status == "cancelled" ? "已取消" : item.Status == "confirmed" ? "资料已确认" : "草稿")</td></tr> }
+@foreach (var item in Model) { <tr><td>@item.Scope</td><td><a asp-action="Details" asp-route-id="@item.Id">@item.Title</a></td><td>@item.Revision</td><td>@(item.Status == "merged" ? "已合并" : item.Status == "cancelled" ? "已取消" : item.Status == "confirmed" ? "资料已确认" : "草稿")</td></tr> }
 </tbody></table></div></section>

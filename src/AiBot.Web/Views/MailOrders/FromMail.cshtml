@@ -3,17 +3,35 @@
 @model MailOrderSource
 @{ ViewData["Title"] = "关联订单草稿"; var mail = Model.Mail; }
 <div class="page-heading"><div><h1>关联订单草稿</h1><p>@mail.Subject</p></div><a class="button secondary" asp-controller="MailSorting" asp-action="Details" asp-route-id="@mail.Id">返回邮件</a></div>
+@foreach (var segment in mail.Analysis.AiSegments)
+{
+    <section class="panel mail-panel"><div class="mail-body"><h2>AI建议票段：@segment.Label（待人工确认）</h2>
+    <p>建议订单：@segment.OrderId。关联时填写此票段标识，服务器会限制字段只能取自此票段。</p>
+    <ul>@foreach (var field in segment.Fields) { <li>@field.Label：@string.Join(" / ", field.Candidates.Select(c => c.Value))</li> }</ul></div></section>
+}
 <section class="panel mail-panel"><div class="mail-body"><h2>新票：创建草稿</h2>
 <form asp-action="Create" method="post" class="mail-fields"><input type="hidden" name="mailId" value="@mail.Id" />
 <input type="hidden" name="creationKey" value="@Guid.NewGuid()" />
 <div class="field"><label for="scope">客户/业务范围</label><input id="scope" name="scope" maxlength="150" required /></div>
 <div class="field"><label for="title">草稿名称</label><input id="title" name="title" maxlength="200" required /></div><button class="button secondary">创建并选择</button></form>
 <h2>已有票：人工选择草稿</h2><p>回复链和相同航线不自动证明属于同一票。请核对客户、业务号及货物；可按不同票段将同封邮件分别关联到多份草稿。</p>
-<ul>@foreach (var order in Model.Orders.Where(o => o.Status != "cancelled")) { <li><a asp-action="FromMail" asp-route-id="@mail.Id" asp-route-orderId="@order.Id">@order.Scope · @order.Title · 版本 @order.Revision</a></li> }</ul>
+<form method="get"><input name="id" type="hidden" value="@mail.Id" /><label for="match-scope">客户/业务范围</label><input id="match-scope" name="scope" value="@Model.Scope" maxlength="150" required /><button class="button secondary">按编号查候选</button></form>
+@foreach (var match in Model.Matches)
+{
+    <p>@match.Title · 匹配编号：@string.Join("、", match.MatchingKeys) · 冲突编号：@string.Join("、", match.ConflictingKeys)
+    @if (match.ConflictingKeys.Count == 0) { <a asp-action="FromMail" asp-route-id="@mail.Id" asp-route-orderId="@match.OrderId" asp-route-scope="@match.Scope">人工核对候选</a> }
+    else { <strong>存在冲突，请核对后手工选择。</strong> }</p>
+}
+<ul>@foreach (var order in Model.Orders.Where(o => o.Status is not ("cancelled" or "merged"))) { <li><a asp-action="FromMail" asp-route-id="@mail.Id" asp-route-orderId="@order.Id">@order.Scope · @order.Title · 版本 @order.Revision</a></li> }</ul>
 </div></section>
 @if (Model.Selected is { } draft)
 {
 <section class="panel mail-panel"><div class="mail-body"><h2>向 @draft.Title 提出建议</h2><p>客户/业务范围：@draft.Scope。仅选择属于当前票的字段；未选择的字段不修改。候选冲突可在此为本票明确选择，但不会更改原邮件复核结果。</p>
+<form asp-action="Link" method="post"><input name="orderId" type="hidden" value="@draft.Id" /><input name="revision" type="hidden" value="@draft.Revision" />
+<input name="mailId" type="hidden" value="@mail.Id" /><input name="mailRevision" type="hidden" value="@mail.Revision" />
+<label>票段标识<input name="segment" maxlength="80" required /></label><label>关联/解除依据<input name="reason" maxlength="1000" required /></label>
+<button class="button secondary" name="active" value="true">确认关联（仅供上下文，不改字段）</button>
+<button class="button secondary" name="active" value="false">解除此票段关联（保留历史字段）</button></form>
 <form asp-action="Propose" method="post">
 <input type="hidden" name="orderId" value="@draft.Id" /><input type="hidden" name="revision" value="@draft.Revision" />
 <input type="hidden" name="mailId" value="@mail.Id" /><input type="hidden" name="mailRevision" value="@mail.Revision" />
@@ -24,6 +42,7 @@
 @foreach (var field in mail.Analysis.Fields)
 {
     var choices = field.Candidates.Select(c => c.Value).ToList();
+    choices.AddRange(mail.Analysis.AiSegments.SelectMany(s => s.Fields).Where(f => f.Key == field.Key).SelectMany(f => f.Candidates).Select(c => c.Value));
     if (mail.Review?.Confirmed == true && mail.Review.Fields.TryGetValue(field.Key, out var manual)) choices.Insert(0, manual);
     if (mail.Review?.ClearedFields.Contains(field.Key) == true) { continue; }
     if (choices.Count == 0) { continue; }

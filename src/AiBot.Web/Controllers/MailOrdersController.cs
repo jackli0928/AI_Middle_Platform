@@ -39,12 +39,13 @@ public sealed class MailOrdersController(IMailOrders orders, IMailSorting sortin
     }
 
     [HttpGet]
-    public async Task<IActionResult> FromMail(Guid id, Guid? orderId, CancellationToken ct)
+    public async Task<IActionResult> FromMail(Guid id, Guid? orderId, CancellationToken ct, string? scope = null)
     {
         if (!database.Ready) return StatusCode(503);
         if (await sorting.FindAsync(id, ct) is not { } mail) return NotFound();
         var selected = orderId is { } key ? (await orders.FindAsync(key, ct))?.Draft : null;
-        return View(new MailOrderSource(mail, await orders.ListAsync(null, ct), selected));
+        return View(new MailOrderSource(mail, await orders.ListAsync(scope, ct), selected) {
+            Scope = scope, Matches = string.IsNullOrWhiteSpace(scope) ? [] : await orders.SuggestAsync(id, scope, ct) });
     }
 
     [HttpPost]
@@ -87,6 +88,49 @@ public sealed class MailOrdersController(IMailOrders orders, IMailSorting sortin
     }
 
     [HttpPost]
+    public async Task<IActionResult> Link(Guid orderId, int revision, Guid mailId, int mailRevision, string segment, string reason, bool active, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid) return BadRequest();
+        try
+        {
+            TempData["Success"] = await orders.SetLinkAsync(orderId, revision, mailId, mailRevision, segment, active, reason, Actor, ct)
+                ? "关联已更新并保留审计；已有字段未自动撤销。" : "订单已变化，请重新载入。";
+        }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; }
+        return RedirectToAction(nameof(FromMail), new { id = mailId, orderId });
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Revert(Guid orderId, Guid eventId, int revision, string reason, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid) return BadRequest();
+        try { await orders.RevertAsync(orderId, eventId, revision, reason, Actor, ct); TempData["Success"] = "已创建撤销补偿事件，原事件保留。"; }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; }
+        return RedirectToAction(nameof(Details), new { id = orderId });
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Merge(Guid sourceId, int revision, string target, string reason, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid || target?.Split(':') is not { Length: 2 } parts || !Guid.TryParse(parts[0], out var targetId) || !int.TryParse(parts[1], out var targetRevision)) return BadRequest();
+        try { await orders.MergeAsync(sourceId, revision, targetId, targetRevision, reason, Actor, ct); return RedirectToAction(nameof(Details), new { id = targetId }); }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; return RedirectToAction(nameof(Details), new { id = sourceId }); }
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> UndoMerge(Guid orderId, Guid mergeId, int sourceRevision, int targetRevision, string reason, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid) return BadRequest();
+        try { TempData["Success"] = await orders.UndoMergeAsync(mergeId, sourceRevision, targetRevision, reason, Actor, ct) ? "已撤销合并并保留记录。" : "合并记录不存在。"; }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; }
+        return RedirectToAction(nameof(Details), new { id = orderId });
+    }
+
+    [HttpPost]
     public async Task<IActionResult> RestoreReview(Guid mailId, int revision, int sourceRevision, CancellationToken ct)
     {
         if (!database.Ready) return StatusCode(503);
@@ -106,5 +150,9 @@ public sealed class MailOrdersController(IMailOrders orders, IMailSorting sortin
     }
 }
 
-public sealed record MailOrderSource(SortedMail Mail, IReadOnlyList<MailOrderDraft> Orders, MailOrderDraft? Selected);
+public sealed record MailOrderSource(SortedMail Mail, IReadOnlyList<MailOrderDraft> Orders, MailOrderDraft? Selected)
+{
+    public string? Scope { get; init; }
+    public IReadOnlyList<MailOrderMatch> Matches { get; init; } = [];
+}
 public sealed record MailHistoryPage(SortedMail Mail, IReadOnlyList<MailRevision> Revisions);

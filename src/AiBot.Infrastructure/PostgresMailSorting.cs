@@ -12,7 +12,8 @@ using NpgsqlTypes;
 namespace AiBot.Infrastructure;
 
 public sealed partial class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOptions> options,
-    MailModelSuggestions model, LegacyMailAnalyzer? legacy = null, LegacyMailRuleSource? rules = null, IMailboxSettings? mailboxes = null, IMailRuleSettings? ruleSettings = null, ConfiguredMailModel? configuredModel = null) : IMailSorting
+    MailModelSuggestions model, IMailParserAdapter? legacy = null, LegacyMailRuleSource? rules = null, IMailboxSettings? mailboxes = null, IMailRuleSettings? ruleSettings = null, ConfiguredMailModel? configuredModel = null,
+    MailOcrClient? ocrClient = null, IAutomationRepository? models = null) : IMailSorting, IMailAnalysisJobs, IMailOcr, IMailTrainingExport
 {
     private NpgsqlConnection Connection => (NpgsqlConnection)db.Database.GetDbConnection();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);

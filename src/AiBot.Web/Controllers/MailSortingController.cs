@@ -31,6 +31,8 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         editor.Models = await AvailableModelsAsync(ct);
         if (editor.RecognitionModelId is { } modelId && editor.Models.All(x => x.Id != modelId))
             ModelState.AddModelError(nameof(editor.RecognitionModelId), "请选择已启用且已配置密钥的 AI 模型接口。");
+        if (editor.OcrModelId is { } ocrModel && editor.Models.All(x => x.Id != ocrModel))
+            ModelState.AddModelError(nameof(editor.OcrModelId), "请选择已启用且已配置密钥的 OCR 模型接口。");
         var errors = new List<string>();
         var snapshot = editor.CreateSnapshot(current.Snapshot.Version + 1, errors);
         foreach (var error in errors) ModelState.AddModelError("", error);
@@ -60,6 +62,17 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
     }
 
     [HttpGet]
+    public async Task<IActionResult> TrainingReviewExport(CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (sorting is not IMailTrainingExport export) return BadRequest();
+        var rows = await export.TrainingReviewCasesAsync(ct);
+        var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        return File(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', rows.Select(r => System.Text.Json.JsonSerializer.Serialize(r, json)))),
+            "application/x-ndjson", "mail-training-review.jsonl");
+    }
+
+    [HttpGet]
     public async Task<IActionResult> Index(string? search, string? category, string? status, int page = 1, CancellationToken ct = default)
     {
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
@@ -80,7 +93,9 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         if (await sorting.FindAsync(id, ct) is not { } mail) return NotFound();
         var modelId = (await rules.ReadAsync(ct)).Snapshot.RecognitionModelId;
         var model = modelId is null ? null : (await AvailableModelsAsync(ct)).FirstOrDefault(x => x.Id == modelId);
-        return View(new MailSortingDetails(mail, await sorting.AuditAsync(id, ct), model?.Name));
+        return View(new MailSortingDetails(mail, await sorting.AuditAsync(id, ct), model?.Name) {
+            Jobs = sorting is IMailAnalysisJobs jobs ? await jobs.JobsAsync(id, ct) : [],
+            Ocr = sorting is IMailOcr ocr ? await ocr.OcrResultsAsync(id, ct) : [] });
     }
 
     [HttpPost, RequestSizeLimit(MailSorting.MaxBatchBytes + 1024 * 1024)]
@@ -141,7 +156,7 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         {
             throw new InvalidMailException("文件无法完整读取，请重新选择。");
         }
-        return await sorting.ImportAsync(bytes, "手动导入", Actor, null, ct);
+        return await sorting.ReceiveAsync(bytes, "手动导入", Actor, null, ct);
     }
 
     [HttpPost]
@@ -193,6 +208,32 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
         return await sorting.OriginalAsync(id, ct) is { } raw
             ? File(raw, "application/octet-stream", $"email-{id:N}.eml") : NotFound();
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> RetryAnalysis(Guid id, Guid jobId, int revision, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid) return BadRequest();
+        TempData["Success"] = sorting is IMailAnalysisJobs jobs && await jobs.RetryJobAsync(id, jobId, revision, ct)
+            ? "已重新排队。" : "任务未处于可重试状态，或邮件已更新。";
+        return RedirectToAction(nameof(Details), new { id });
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Ocr(Guid id, int revision, int index, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid) return BadRequest();
+        try
+        {
+            if (sorting is not IMailOcr ocr) return BadRequest();
+            await ocr.RecognizeAttachmentAsync(id, revision, index, Actor, ct);
+            TempData["Success"] = "OCR 结果已保存为待人工核对资料，未自动填写字段。";
+        }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; }
+        catch (AiCompletionException ex) { TempData["Error"] = ex.Message; }
+        return RedirectToAction(nameof(Details), new { id });
     }
 
     [HttpGet]
@@ -282,7 +323,11 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
 
 public sealed record MailSortingList(IReadOnlyList<MailListItem> Rows, string Search, string Category, string Status,
     int Page, bool HasNext);
-public sealed record MailSortingDetails(SortedMail Mail, IReadOnlyList<MailAudit> Audit, string? RecognitionModelName);
+public sealed record MailSortingDetails(SortedMail Mail, IReadOnlyList<MailAudit> Audit, string? RecognitionModelName)
+{
+    public IReadOnlyList<MailAnalysisJob> Jobs { get; init; } = [];
+    public IReadOnlyList<MailOcrResult> Ocr { get; init; } = [];
+}
 public sealed record MailSortingMailbox(int Index, string Name, string Host, string Username, string Protocol,
     bool Enabled, bool HasPassword);
 

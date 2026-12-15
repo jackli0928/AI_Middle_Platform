@@ -168,7 +168,8 @@ public sealed class MailboxPoller(IServiceScopeFactory scopes, ISecretProtector 
         }
         await using var scope = scopes.CreateAsyncScope();
         var sorting = scope.ServiceProvider.GetRequiredService<IMailSorting>();
-        try { await sorting.ImportAsync(output.ToArray(), source, "自动收件", category, ct); }
+        // ReceiveAsync returns only after both original and durable analysis job commit.
+        try { await sorting.ReceiveAsync(output.ToArray(), source, "自动收件", category, ct); }
         catch (InvalidMailException) { logger.LogWarning("已跳过格式无效的邮件。"); }
     }
 

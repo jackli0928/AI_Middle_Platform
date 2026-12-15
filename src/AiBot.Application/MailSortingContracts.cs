@@ -21,6 +21,7 @@ public interface IMailSorting
     Task<SortedMail?> FindAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<MailAudit>> AuditAsync(Guid id, CancellationToken ct);
     Task<Guid> ImportAsync(byte[] raw, string source, string actor, string? category, CancellationToken ct);
+    Task<Guid> ReceiveAsync(byte[] raw, string source, string actor, string? category, CancellationToken ct);
     Task<bool> ReviewAsync(SortedMail mail, MailReview review, string actor, CancellationToken ct);
     Task<bool> ReanalyzeAsync(SortedMail mail, string actor, CancellationToken ct, bool useConfiguredModel = false, bool unlockClassification = false);
     Task<byte[]?> OriginalAsync(Guid id, CancellationToken ct);

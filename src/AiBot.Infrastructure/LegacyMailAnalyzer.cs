@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace AiBot.Infrastructure;
 
-public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILogger<LegacyMailAnalyzer> logger, LegacyMailRuleSource? rules = null)
+public sealed class LegacyMailAnalyzer(IOptions<MailSortingOptions> options, ILogger<LegacyMailAnalyzer> logger, LegacyMailRuleSource? rules = null) : IMailParserAdapter
 {
     public async Task<MailAnalysis?> AnalyzeAsync(byte[] raw, MailAnalysis native, string? category, CancellationToken ct, IReadOnlyList<byte[]>? related = null, MailRuleSnapshot? snapshot = null, bool allowOllama = true)
     {

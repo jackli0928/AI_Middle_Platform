@@ -18,6 +18,21 @@
     <a class="button secondary" asp-action="Index">返回待办</a>
 </div>
 <div class="mail-details">
+    <div class="mail-analysis-summary">
+    @foreach (var job in Model.Jobs)
+    {
+        <section class="panel mail-panel"><div class="mail-body"><h2>后台分析任务</h2>
+        <p>状态：@job.Status · 尝试 @job.Attempts 次 · 来源版本 @job.ExpectedRevision · @job.LastError</p>
+        @if (job.Status == "failed") { <form asp-action="RetryAnalysis" method="post"><input name="id" type="hidden" value="@mail.Id" /><input name="jobId" type="hidden" value="@job.Id" /><input name="revision" type="hidden" value="@mail.Revision" /><button class="button secondary">重试分析任务</button></form> }
+        </div></section>
+    }
+    @foreach (var result in Model.Ocr)
+    {
+        <section class="panel mail-panel"><div class="mail-body"><h2>OCR待人工核对</h2>
+        <p>来源邮件版本 @result.MailRevision · 模型 @result.ModelId · <a asp-action="Attachment" asp-route-id="@mail.Id" asp-route-index="@result.AttachmentIndex">核对附件原件</a>。OCR可能误读手写或编号，不自动填入字段。</p>
+        @foreach (var region in result.Regions) { <p>页 @region.Page · @(region.Handwritten ? "手写待确认" : "识别文字") · 区域 @(region.Box is null ? "未定位" : string.Join(",", region.Box))</p><pre class="mail-text">@region.Text</pre> }
+        </div></section>
+    }
     @if (mail.Review?.RestoredFromRevision is { } restored) { <p role="status">当前复核草稿取自历史版本 @restored，请核对后保存。</p> }
     <div class="mail-actions"><a class="button primary" asp-controller="MailOrders" asp-action="FromMail" asp-route-id="@mail.Id">关联订单草稿 / 按票段拆分</a>
     <a class="button secondary" asp-controller="MailOrders" asp-action="History" asp-route-mailId="@mail.Id">版本与差异</a></div>
@@ -29,6 +44,10 @@
     @foreach (var warning in mail.Analysis.Warnings)
     {
         <p role="status">@warning</p>
+    }
+    @foreach (var context in mail.Analysis.OrderContext)
+    {
+        <p>已确认关联的订单上下文：<a asp-controller="MailOrders" asp-action="Details" asp-route-id="@context.OrderId">@context.Scope</a> · 版本 @context.Revision · @context.Status。历史快照仅供理解，当前字段仍需邮件证据。</p>
     }
     @if (mail.Analysis.AiSuggestions.Count > 0)
     {
@@ -45,6 +64,7 @@
             }
         </section>
     }
+    </div>
     <div class="mail-source-column">
         <section class="panel mail-panel">
             <div class="panel-heading"><h2>邮件原文</h2><a class="button secondary" asp-action="Original" asp-route-id="@mail.Id">下载 .eml</a></div>
@@ -65,6 +85,11 @@
                     <details class="mail-part">
                         <summary>@part.Name</summary>
                         <a asp-action="Attachment" asp-route-id="@mail.Id" asp-route-index="@i">下载原件</a>
+                        @if (new[] { ".pdf", ".png", ".jpg", ".jpeg" }.Contains(System.IO.Path.GetExtension(part.Name).ToLowerInvariant()))
+                        {
+                            <form asp-action="Ocr" method="post"><input name="id" type="hidden" value="@mail.Id" /><input name="revision" type="hidden" value="@mail.Revision" /><input name="index" type="hidden" value="@i" />
+                            <button class="button secondary">使用所选OCR模型识别原附件</button><small>将发送原附件给邮件规则所选OCR接口；结果只供人工核对。</small></form>
+                        }
                         @if (part.Note is not null) { <p>@part.Note</p> }
                         @if (part.Preview.Length > 0) { <pre class="mail-text">@part.Preview</pre> }
                     </details>

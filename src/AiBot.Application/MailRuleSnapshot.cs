@@ -14,6 +14,8 @@ public sealed record MailRuleSnapshot(
     public Guid? RecognitionModelId { get; init; }
     public bool RouteAsHint { get; init; }
     public bool AutoUseRecognitionModel { get; init; }
+    public bool AsyncAnalysis { get; init; }
+    public Guid? OcrModelId { get; init; }
 
     public static MailRuleSnapshot BuiltIn(int volumeDivisor) => new(1, Math.Clamp(volumeDivisor, 1, 999999),
         new()

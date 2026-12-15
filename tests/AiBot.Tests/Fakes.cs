@@ -30,6 +30,7 @@ public sealed class TestApp : WebApplicationFactory<global::Program>
             var startup = services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(DatabaseStartup));
             services.Remove(startup);
             services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(MailSortingWorker)));
+            services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(MailAnalysisWorker)));
             services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(AiBot.Web.QuoteWorker)));
             services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(AiBot.Web.TrackingWorker)));
             services.Remove(services.Single(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(AiBot.Web.TrackingPollWorker)));

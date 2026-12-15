@@ -53,7 +53,9 @@
                     <details class="mail-evidence"><summary>查看识别来源</summary><ul>
                     @foreach (var candidate in field.Candidates)
                     {
-                        <li><strong>@candidate.Value</strong> · @candidate.Source<br />@candidate.Evidence</li>
+                        <li><strong>@candidate.Value</strong> · @candidate.Source
+                        @if (candidate.SourceMailId is { } sourceMail) { <a asp-controller="MailSorting" asp-action="Details" asp-route-id="@sourceMail">历史来源版本 @candidate.SourceRevision</a> }
+                        <br />@candidate.Evidence</li>
                     }
                     </ul></details>
                 }

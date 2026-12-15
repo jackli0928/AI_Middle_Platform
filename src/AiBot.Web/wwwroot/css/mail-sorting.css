@@ -50,3 +50,4 @@
 .mail-field-fixed { margin: 6px 0; }
 .mail-source-column { min-width: 0; }
 .mail-list-sender { display: block; margin-top: 4px; color: #546a60; }
+.mail-analysis-summary { grid-column: 1 / -1; }

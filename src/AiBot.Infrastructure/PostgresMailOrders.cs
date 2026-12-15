@@ -9,7 +9,7 @@ using NpgsqlTypes;
 
 namespace AiBot.Infrastructure;
 
-public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : IMailOrders
+public sealed partial class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : IMailOrders
 {
     private NpgsqlConnection Connection => (NpgsqlConnection)db.Database.GetDbConnection();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -44,7 +44,7 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
         if (draft is null) return null;
         var events = new List<MailOrderEvent>();
         await using (var command = new NpgsqlCommand("""
-            SELECT id, mail_id, mail_revision, segment, kind, status, expected_revision, changes::text, operator, created_at, applied_by, decided_at
+            SELECT id, mail_id, mail_revision, segment, kind, status, expected_revision, changes::text, operator, created_at, applied_by, decided_at, applied_revision, reverts_event
             FROM ai_bot.mail_order_event WHERE order_id = @id ORDER BY created_at DESC, id LIMIT 200
             """, Connection))
         {
@@ -52,16 +52,24 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct)) events.Add(new(reader.GetGuid(0), id, reader.GetGuid(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4),
                 reader.GetString(5), reader.GetInt32(6), JsonSerializer.Deserialize<MailOrderChange[]>(reader.GetString(7), Json)!, reader.GetString(8),
-                reader.GetFieldValue<DateTimeOffset>(9), reader.IsDBNull(10) ? null : reader.GetString(10), reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11)));
+                reader.GetFieldValue<DateTimeOffset>(9), reader.IsDBNull(10) ? null : reader.GetString(10), reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11),
+                reader.IsDBNull(12) ? null : reader.GetInt32(12), reader.IsDBNull(13) ? null : reader.GetGuid(13)));
         }
         var links = new List<MailOrderLink>();
-        await using (var command = new NpgsqlCommand("SELECT mail_id, segment, reason, operator FROM ai_bot.mail_order_link WHERE order_id = @id ORDER BY mail_id, segment LIMIT 200", Connection))
+        await using (var command = new NpgsqlCommand("SELECT mail_id, segment, reason, operator,active,confirmed FROM ai_bot.mail_order_link WHERE order_id = @id ORDER BY mail_id, segment LIMIT 200", Connection))
         {
             command.Parameters.AddWithValue("id", id);
             await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct)) links.Add(new(id, reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+            while (await reader.ReadAsync(ct)) links.Add(new(id, reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetBoolean(4), reader.GetBoolean(5)));
         }
-        return new(draft, events, links);
+        var merges = new List<MailOrderMerge>();
+        await using (var command = new NpgsqlCommand("SELECT id,source_id,target_id,source_revision+1,target_revision+1,reason,operator,reverted_at IS NOT NULL FROM ai_bot.mail_order_merge WHERE source_id=@id OR target_id=@id ORDER BY created_at DESC LIMIT 20", Connection))
+        {
+            command.Parameters.AddWithValue("id", id); await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) merges.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetString(5), reader.GetString(6), reader.GetBoolean(7)));
+        }
+        return new(draft, events, links) { Merges = merges,
+            MergeTargets = (await ListAsync(draft.Scope, ct)).Where(d => d.Id != id && d.Status is not ("cancelled" or "merged")).ToArray() };
     }
 
     public async Task<Guid> CreateAsync(string scope, string title, string actor, CancellationToken ct, Guid? creationKey = null)
@@ -96,6 +104,13 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
             if (definition is null || raw.Length is 0 or > 1500 || mail.Review?.ClearedFields.Contains(key) == true)
                 throw new InvalidMailException("存在无效或已清空的来源字段。");
             MailCandidate? evidence = null;
+            var aiSegment = mail.Analysis.AiSegments.FirstOrDefault(s => s.Label == segment);
+            if (aiSegment is not null)
+            {
+                if (aiSegment.OrderId is { } target && target != orderId) throw new InvalidMailException("AI票段指向另一已关联订单，请先人工核对。");
+                evidence = aiSegment.Fields.FirstOrDefault(f => f.Key == key)?.Candidates.FirstOrDefault(c => MailValueNormalizer.Equivalent(key, c.Value, raw));
+                if (evidence is null) throw new InvalidMailException("字段不属于当前AI票段，不能跨票复制。");
+            }
             if (mail.Review?.Confirmed == true && mail.Review.Fields.TryGetValue(key, out var manual) && manual == raw)
                 evidence = new(raw, "人工确认", manual);
             evidence ??= mail.Analysis.Fields.FirstOrDefault(f => f.Key == key)?.Candidates.FirstOrDefault(c => MailValueNormalizer.Equivalent(key, c.Value, raw));
@@ -118,7 +133,7 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
             duplicate.Parameters.AddWithValue("mailRevision", mailRevision); duplicate.Parameters.AddWithValue("segment", segment); duplicate.Parameters.AddWithValue("fingerprint", fingerprint);
             if (await duplicate.ExecuteScalarAsync(ct) is Guid existing) { await transaction.CommitAsync(ct); return existing; }
         }
-        if (draft.Revision != expectedRevision || draft.Status == "cancelled") throw new InvalidMailException("草稿已更新或取消，请重新载入。");
+        if (draft.Revision != expectedRevision || draft.Status is "cancelled" or "merged") throw new InvalidMailException("草稿已更新、合并或取消，请重新载入。");
         await EnsureMailRevisionAsync(mailId, mailRevision, transaction, ct);
         var changes = chosen.Select(x => new MailOrderChange(x.Key, draft.Fields.GetValueOrDefault(x.Key)?.Value, x.Value)).ToArray();
         if (kind == "supplement" && changes.Any(c => c.Before is not null && c.Before != c.After!.Value))
@@ -171,7 +186,12 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
         if (status != "proposed") return status == (apply ? "applied" : "rejected");
         if (apply)
         {
-            if (draft.Revision != expectedRevision || revision != expectedRevision || draft.Status == "cancelled") return false;
+            if (draft.Revision != expectedRevision || revision != expectedRevision || draft.Status is "cancelled" or "merged") return false;
+            await using (var link = new NpgsqlCommand("SELECT active FROM ai_bot.mail_order_link WHERE order_id=@order AND mail_id=@mail AND segment=(SELECT segment FROM ai_bot.mail_order_event WHERE id=@event)", Connection, transaction))
+            {
+                link.Parameters.AddWithValue("order", orderId); link.Parameters.AddWithValue("mail", mailId); link.Parameters.AddWithValue("event", eventId);
+                if (await link.ExecuteScalarAsync(ct) is not true) throw new InvalidMailException("关联已解除，不能应用旧建议。");
+            }
             await EnsureMailRevisionAsync(mailId, mailRevision, transaction, ct);
             var fields = draft.Fields.ToDictionary(x => x.Key, x => x.Value);
             foreach (var change in changes)
@@ -186,10 +206,21 @@ public sealed class PostgresMailOrders(BotDbContext db, IMailSorting sorting) : 
             update.Parameters.AddWithValue("fields", NpgsqlDbType.Jsonb, JsonSerializer.Serialize(fields, Json));
             update.Parameters.AddWithValue("status", nextStatus); update.Parameters.AddWithValue("id", orderId); await update.ExecuteNonQueryAsync(ct);
         }
-        await using (var command = new NpgsqlCommand("UPDATE ai_bot.mail_order_event SET status=@status,applied_by=@actor,decided_at=now() WHERE id=@id", Connection, transaction))
+        await using (var command = new NpgsqlCommand("""
+            UPDATE ai_bot.mail_order_event SET status=@status,applied_by=@actor,decided_at=now(),
+              before_fields=CASE WHEN @apply THEN @before ELSE NULL END,previous_status=CASE WHEN @apply THEN @previous ELSE NULL END,
+              applied_revision=CASE WHEN @apply THEN @revision ELSE NULL END WHERE id=@id
+            """, Connection, transaction))
         {
             command.Parameters.AddWithValue("status", apply ? "applied" : "rejected"); command.Parameters.AddWithValue("actor", actor); command.Parameters.AddWithValue("id", eventId);
+            command.Parameters.AddWithValue("apply", apply); command.Parameters.AddWithValue("before", NpgsqlDbType.Jsonb, JsonSerializer.Serialize(draft.Fields, Json));
+            command.Parameters.AddWithValue("previous", draft.Status); command.Parameters.AddWithValue("revision", draft.Revision + 1);
             await command.ExecuteNonQueryAsync(ct);
+        }
+        if (apply)
+        {
+            await using var link = new NpgsqlCommand("UPDATE ai_bot.mail_order_link SET confirmed=true WHERE order_id=@order AND mail_id=@mail AND segment=(SELECT segment FROM ai_bot.mail_order_event WHERE id=@event)", Connection, transaction);
+            link.Parameters.AddWithValue("order", orderId); link.Parameters.AddWithValue("mail", mailId); link.Parameters.AddWithValue("event", eventId); await link.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
         return true;

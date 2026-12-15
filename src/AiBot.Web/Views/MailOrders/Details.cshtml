@@ -2,27 +2,45 @@
 @using AiBot.Domain
 @model MailOrderDetails
 @{ ViewData["Title"] = "订单草稿详情"; var draft = Model.Draft; var labels = MailFieldCatalog.Fields.ToDictionary(f => f.Key, f => f.Label); }
-<div class="page-heading"><div><h1>@draft.Title</h1><p>@draft.Scope · 版本 @draft.Revision · @(draft.Status == "cancelled" ? "已取消" : draft.Status == "confirmed" ? "资料已确认" : "草稿")</p></div><a class="button secondary" asp-action="Index">返回草稿列表</a></div>
+<div class="page-heading"><div><h1>@draft.Title</h1><p>@draft.Scope · 版本 @draft.Revision · @(draft.Status == "merged" ? "已合并" : draft.Status == "cancelled" ? "已取消" : draft.Status == "confirmed" ? "资料已确认" : "草稿")</p></div><a class="button secondary" asp-action="Index">返回草稿列表</a></div>
 <section class="panel mail-panel"><div class="mail-body"><h2>当前有效字段</h2>
+@if (draft.Status is not ("cancelled" or "merged") && Model.MergeTargets.Count > 0)
+{
+    <form asp-action="Merge" method="post"><input name="sourceId" type="hidden" value="@draft.Id" /><input name="revision" type="hidden" value="@draft.Revision" />
+    <label>合并到同客户范围草稿<select name="target">@foreach (var target in Model.MergeTargets) { <option value="@target.Id:@target.Revision">@target.Title</option> }</select></label>
+    <label>合并依据<input name="reason" maxlength="1000" required /></label><button class="button secondary">人工确认无冲突合并</button><small>任何字段冲突都会阻止合并，原草稿及来源记录保留。</small></form>
+}
 <table><thead><tr><th>字段</th><th>值</th><th>来源</th><th>证据</th></tr></thead><tbody>
 @foreach (var item in draft.Fields) { <tr><td>@labels.GetValueOrDefault(item.Key, item.Key)</td><td>@item.Value.Value</td><td><a asp-controller="MailSorting" asp-action="Details" asp-route-id="@item.Value.SourceMailId">来源邮件</a> · 版本 @item.Value.SourceRevision · @item.Value.Source</td><td>@item.Value.Evidence</td></tr> }
 </tbody></table>
 <p>待补必填：@string.Join("、", MailFieldCatalog.Fields.Where(f => f.RequiredForBooking && !draft.Fields.ContainsKey(f.Key)).Select(f => f.Label))</p>
 </div></section>
+<section class="panel mail-panel"><div class="mail-body"><h2>合并与撤销记录</h2>
+@foreach (var merge in Model.Merges)
+{
+    <p><a asp-action="Details" asp-route-id="@merge.SourceId">来源草稿</a> → <a asp-action="Details" asp-route-id="@merge.TargetId">目标草稿</a> · @merge.Reason · @merge.Operator · @(merge.Reverted ? "已撤销" : "已合并")</p>
+    @if (!merge.Reverted) { <form asp-action="UndoMerge" method="post"><input name="orderId" type="hidden" value="@draft.Id" /><input name="mergeId" type="hidden" value="@merge.Id" /><input name="sourceRevision" type="hidden" value="@merge.SourceRevisionAfter" /><input name="targetRevision" type="hidden" value="@merge.TargetRevisionAfter" /><label>撤销依据<input name="reason" maxlength="1000" required /></label><button class="button secondary">撤销合并（后续已有改动时会拒绝）</button></form> }
+}
+</div></section>
 <section class="panel mail-panel"><div class="mail-body"><h2>关联邮件与票段</h2><ul>
-@foreach (var link in Model.Links) { <li><a asp-controller="MailSorting" asp-action="Details" asp-route-id="@link.MailId">来源邮件</a> · @link.Segment · @link.Reason · @link.Operator <a asp-action="FromMail" asp-route-id="@link.MailId" asp-route-orderId="@draft.Id">提出新建议</a></li> }
+@foreach (var link in Model.Links) { <li><a asp-controller="MailSorting" asp-action="Details" asp-route-id="@link.MailId">来源邮件</a> · @link.Segment · @link.Reason · @link.Operator · @(link.Active ? "有效关联" : "已解除") · @(link.Confirmed ? "已确认" : "待确认") <a asp-action="FromMail" asp-route-id="@link.MailId" asp-route-orderId="@draft.Id">管理关联或提出建议</a></li> }
 </ul></div></section>
 <section class="panel mail-panel"><div class="mail-body"><h2>变更与操作记录（最近200条）</h2>
 @foreach (var item in Model.Events)
 {
-<article class="mail-part"><h3>@(item.Kind == "cancel" ? "取消" : item.Kind == "confirm" ? "确认资料" : item.Kind == "change" ? "变更" : "补充") · @(item.Status == "proposed" ? "待核对" : item.Status == "applied" ? "已应用" : "已拒绝")</h3>
+<article class="mail-part"><h3>@(item.Kind == "revert" ? "撤销补偿" : item.Kind == "cancel" ? "取消" : item.Kind == "confirm" ? "确认资料" : item.Kind == "change" ? "变更" : "补充") · @(item.Status == "proposed" ? "待核对" : item.Status == "applied" ? "已应用" : "已拒绝")</h3>
 <p>@item.CreatedAt · 提议人 @item.Operator · 处理人 @item.AppliedBy · 处理时间 @item.DecidedAt · 票段 @item.Segment · 基于订单版本 @item.ExpectedRevision</p>
 <a asp-controller="MailSorting" asp-action="Details" asp-route-id="@item.MailId">来源邮件版本 @item.MailRevision</a>
 <ul>@foreach (var change in item.Changes) { <li>@labels.GetValueOrDefault(change.Key, change.Key)：@(change.Before ?? "未填") → @(change.After?.Value ?? "清空")<blockquote>@change.After?.Evidence</blockquote></li> }</ul>
+@if (item.Status == "applied" && item.Kind != "revert" && item.AppliedRevision == draft.Revision)
+{
+    <form asp-action="Revert" method="post"><input name="orderId" type="hidden" value="@draft.Id" /><input name="eventId" type="hidden" value="@item.Id" /><input name="revision" type="hidden" value="@draft.Revision" />
+    <label>撤销依据<input name="reason" maxlength="1000" required /></label><button class="button secondary">撤销最后事件并保留补偿记录</button></form>
+}
 @if (item.Status == "proposed")
 {
 <form asp-action="Decide" method="post"><input type="hidden" name="orderId" value="@draft.Id" /><input type="hidden" name="eventId" value="@item.Id" /><input type="hidden" name="revision" value="@draft.Revision" />
-@if (item.ExpectedRevision == draft.Revision && draft.Status != "cancelled") { <button class="button primary" name="apply" value="true">人工核对并应用到草稿</button> }
+@if (item.ExpectedRevision == draft.Revision && draft.Status is not ("cancelled" or "merged")) { <button class="button primary" name="apply" value="true">人工核对并应用到草稿</button> }
 else { <p>订单已更新或取消，请拒绝此旧建议后重新生成。</p> }
 <button class="button secondary" name="apply" value="false">拒绝建议</button></form>
 }

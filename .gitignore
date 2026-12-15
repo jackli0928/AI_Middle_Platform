@@ -9,3 +9,4 @@ artifacts/
 *.log
 .dotnet-cli/
 /output/mail-phase2/corpus/
+/output/mail-phase3/corpus/
