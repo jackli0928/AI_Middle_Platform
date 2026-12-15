@@ -31,6 +31,7 @@ internal static class MailSortingRegressionTests
             await db.Database.MigrateAsync();
             await MailSortingTests.RunPostgresAsync(db, options, check);
             await CheckSelectedModelAsync(db, check);
+            await MailOrderTests.RunDatabaseAsync(db, options, check);
             await using var revisions = new NpgsqlCommand("SELECT count(*) FROM ai_bot.mail_sorting_revision", (NpgsqlConnection)db.Database.GetDbConnection());
             await db.Database.OpenConnectionAsync();
             check((long)(await revisions.ExecuteScalarAsync())! > 0, "邮件操作在同一事务保存可追溯版本快照");
@@ -72,6 +73,14 @@ internal static class MailSortingRegressionTests
         rules.Snapshot = rules.Snapshot with { AutoUseRecognitionModel = false };
         await sorting.ImportAsync(Raw(), "test", "test", null, default);
         check(client.Calls == 1, "关闭自动调用后新邮件不调用所选接口");
+        rules.Snapshot = rules.Snapshot with { RouteAsHint = false };
+        var locked = (await sorting.FindAsync(await sorting.ImportAsync(Raw(), "test", "test", null, default), default))!;
+        check(locked.Analysis.Category == "request" && locked.Analysis.Classification?.ContentCategory == "exception", "旧路由锁定保留行为但展示真实内容意图");
+        await sorting.ReviewAsync(locked, new("request", new(), true), "reviewer", default);
+        locked = (await sorting.FindAsync(locked.Id, default))!;
+        check(await sorting.ReanalyzeAsync(locked, "reviewer", default, unlockClassification: true)
+            && (await sorting.FindAsync(locked.Id, default)) is { Review.Category: "exception", Analysis.Category: "exception" },
+            "显式解除旧分类锁定时同步更新复核分类并保留版本记录");
     }
 
     private sealed class TestRules(MailRuleSnapshot snapshot) : IMailRuleSettings
@@ -95,6 +104,25 @@ internal static class MailSortingRegressionTests
 
     public static void Run(Action<bool, string> check)
     {
+        var initial = new MailAnalysis("request", "取消订舱，同时补充装箱单", [], [], "规则", []);
+        var classified = MailIntentRules.Classify(initial, "Re: 订舱申请", "request", "request", "route");
+        check(classified.Category == "request" && classified.Classification!.ContentCategory == "exception" &&
+            classified.Classification.Intents.Contains("documents") && classified.Classification.LockSource == "route",
+            "地址路由、内容多意图与固定分类分别保存");
+        check(MailIntentRules.Classify(initial with { Body = "是否取消订舱？" }, "Re: 订舱申请", null, null, "none").Category == "review",
+            "条件取消不作为确定取消或继承旧申请主题");
+        check(MailIntentRules.Classify(initial with { Body = "请报价" }, "询价PVG-LAX", null, null, "none").Category == "inquiry",
+            "询价单独分类，不直接变成订舱申请");
+        check(MailIntentRules.Classify(initial with { Body = "请帮忙订舱。成本：代理报价35/KG，卖价后补。" }, "新订舱 PVG-LAX", null, null, "none").Category == "request" &&
+            MailIntentRules.Classify(initial with { Body = "已占舱，成本：代理报价35/KG" }, "Re: 订舱申请", null, null, "none").Classification!.Intents.Contains("inquiry") == false,
+            "实际指令中的成本报价或运价事实不误判为询价动作");
+        check(MailIntentRules.Classify(initial with { Body = "请确认是否可以订舱" }, "Re: 订舱申请", null, null, "none").Category == "review",
+            "询问是否可订舱不能视为确定订舱指令");
+        check(MailIntentRules.Classify(initial with { Category = "documents", Body = "请核对单证。\n" + new string('x', 300) + "\nIf you don't want these mails click UNSUBSCRIBE" },
+            "文件检查", null, null, "none").Category == "documents", "业务邮件尾部退订页脚不使单证邮件变成其他邮件");
+        var relevant = MailAiContextBuilder.Build("test", initial with { Body = new string('x', 9000) + "\n主运单：123-12345678" }, new HashSet<string> { "mawb" });
+        check(relevant.Sources["body"].Contains("123-12345678") && relevant.Warnings.Count > 0,
+            "AI按字段相关性读取长正文尾部并提示片段不完整");
         MailAnalysis Analyze(string body, params MailAnalysis[] history) => MailSortingRules.Analyze("Re: 订舱申请", body,
             [], [], null, history, 6000);
         var previous = Analyze("订舱申请\n客户参考号: REF-1\n毛重: 300\n体积: 2");

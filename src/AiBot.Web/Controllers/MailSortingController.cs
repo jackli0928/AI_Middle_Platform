@@ -50,6 +50,16 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
     private string Actor => User.Identity?.Name ?? "管理员";
 
     [HttpGet]
+    public async Task<IActionResult> RulesExport(CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        var current = await rules.ReadAsync(ct);
+        return File(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(current.Snapshot,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true }),
+            "application/json", $"mail-rules-v{current.Snapshot.Version}.json");
+    }
+
+    [HttpGet]
     public async Task<IActionResult> Index(string? search, string? category, string? status, int page = 1, CancellationToken ct = default)
     {
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
@@ -164,13 +174,13 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
     }
 
     [HttpPost]
-    public async Task<IActionResult> Reanalyze(Guid id, int revision, CancellationToken ct, bool useConfiguredModel = false)
+    public async Task<IActionResult> Reanalyze(Guid id, int revision, CancellationToken ct, bool useConfiguredModel = false, bool unlockClassification = false)
     {
         if (!database.Ready) return StatusCode(503, "数据库尚未就绪。");
         if (await sorting.FindAsync(id, ct) is not { } mail) return NotFound();
         try
         {
-            if (mail.Revision != revision || !await sorting.ReanalyzeAsync(mail, Actor, ct, useConfiguredModel)) return Changed(id);
+            if (mail.Revision != revision || !await sorting.ReanalyzeAsync(mail, Actor, ct, useConfiguredModel, unlockClassification)) return Changed(id);
         }
         catch (InvalidMailException ex) { return ReviewError(id, ex.Message); }
         TempData["Success"] = useConfiguredModel ? "识别已更新，请查看识别引擎和字段来源。" : "识别已更新，人工录入已保留。";

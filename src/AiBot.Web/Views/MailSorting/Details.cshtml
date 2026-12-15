@@ -18,6 +18,14 @@
     <a class="button secondary" asp-action="Index">返回待办</a>
 </div>
 <div class="mail-details">
+    @if (mail.Review?.RestoredFromRevision is { } restored) { <p role="status">当前复核草稿取自历史版本 @restored，请核对后保存。</p> }
+    <div class="mail-actions"><a class="button primary" asp-controller="MailOrders" asp-action="FromMail" asp-route-id="@mail.Id">关联订单草稿 / 按票段拆分</a>
+    <a class="button secondary" asp-controller="MailOrders" asp-action="History" asp-route-mailId="@mail.Id">版本与差异</a></div>
+    @if (mail.Analysis.Classification is { } classification)
+    {
+        <p>内容分类：@MailSorting.Categories.GetValueOrDefault(classification.ContentCategory, classification.ContentCategory) · 地址路由：@(classification.RoutingCategory ?? "未匹配") · 分类约束：@classification.LockSource
+        · 检出意图：@string.Join("、", classification.Intents.Select(i => MailSorting.Categories.GetValueOrDefault(i, i)))</p>
+    }
     @foreach (var warning in mail.Analysis.Warnings)
     {
         <p role="status">@warning</p>
@@ -130,6 +138,7 @@
             <input type="hidden" name="revision" value="@mail.Revision" />
             <div class="mail-actions">
                 <button class="button secondary" type="submit">重新识别</button>
+                <button class="button secondary" type="submit" name="unlockClassification" value="true">解除分类锁定并按内容重新识别</button>
                 @if (Model.RecognitionModelName is { } modelName)
                 {
                     <button class="button primary" type="submit" name="useConfiguredModel" value="true" aria-describedby="mail-ai-input-note">AI 辅助识别 · @modelName</button>

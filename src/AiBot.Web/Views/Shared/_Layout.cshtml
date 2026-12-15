@@ -9,6 +9,7 @@
  <div class="workspace"><span class="workspace-avatar">Li</span><div>工作空间<small>AI 中台</small></div><span class="workspace-dot"></span></div>
  <nav class="module-navigation" aria-label="主菜单">
   <div class="nav-label">AI 邮件自动分拣</div>
+  <a class="nav-item @(controller == "MailOrders" ? "active" : "")" asp-controller="MailOrders" asp-action="Index"><svg><use href="#i-list"/></svg>订单草稿</a>
   <a class="nav-item @(controller == "MailSorting" && action is not ("Mailboxes" or "EditMailbox" or "Rules") ? "active" : "")" asp-controller="MailSorting" asp-action="Index"><svg><use href="#i-list"/></svg>分拣待办</a>
   <a class="nav-item @(controller == "MailSorting" && action is "Mailboxes" or "EditMailbox" ? "active" : "")" asp-controller="MailSorting" asp-action="Mailboxes"><svg><use href="#i-key"/></svg>收件邮箱</a>
   <a class="nav-item @(controller == "MailSorting" && action == "Rules" ? "active" : "")" asp-controller="MailSorting" asp-action="Rules"><svg><use href="#i-list"/></svg>邮件识别规则</a>
@@ -38,7 +39,7 @@
 <dialog id="message-detail-dialog" class="message-detail-dialog" aria-labelledby="message-detail-title"><header class="message-detail-header"><div><span class="eyebrow">MESSAGE DETAILS</span><h2 id="message-detail-title">消息详情</h2></div><button class="icon-button" type="button" data-close-message-detail aria-label="关闭消息详情" autofocus><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><div id="message-detail-body" class="message-detail-body"></div><footer class="message-detail-footer"><button class="button secondary" type="button" data-close-message-detail>关闭</button></footer></dialog>
 @if (controller == "Tracking") { <link rel="stylesheet" href="~/css/inbox.css" asp-append-version="true"/> }
 @if (controller == "Inbox") { <link rel="stylesheet" href="~/css/inbox.css" asp-append-version="true"/><script src="~/js/inbox.js" asp-append-version="true" defer></script> }
-@if (controller == "MailSorting") { <link rel="stylesheet" href="~/css/mail-sorting.css" asp-append-version="true"/> }
+@if (controller is "MailSorting" or "MailOrders") { <link rel="stylesheet" href="~/css/mail-sorting.css" asp-append-version="true"/> }
 <script src="~/js/site.js" asp-append-version="true" defer></script>
 <link rel="stylesheet" href="~/css/automation.css" asp-append-version="true"/><script src="~/js/automation.js" asp-append-version="true" defer></script>
 </body></html>

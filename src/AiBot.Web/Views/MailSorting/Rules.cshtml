@@ -5,6 +5,7 @@
 <div class="page-heading">
     <div><h1>邮件识别规则</h1><p>当前版本 @ViewData["RuleVersion"]。保存后应用于新邮件以及后续重新识别。</p></div>
     <a class="button secondary" asp-action="Index">返回待办</a>
+    <a class="button secondary" asp-action="RulesExport">导出规则供离线评测</a>
 </div>
 <form asp-action="Rules" method="post" class="mail-rules-form">
     <input asp-for="Revision" type="hidden" />

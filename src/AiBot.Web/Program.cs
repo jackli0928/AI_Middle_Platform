@@ -49,6 +49,8 @@ builder.Services.AddHostedService<TrackingWorker>();
 builder.Services.AddHostedService<TrackingPollWorker>();
 builder.Services.Configure<MailSortingOptions>(builder.Configuration.GetSection("MailSorting"));
 builder.Services.AddScoped<IMailSorting, PostgresMailSorting>();
+builder.Services.AddScoped<IMailOrders, PostgresMailOrders>();
+builder.Services.AddScoped<IMailRevisions, PostgresMailRevisions>();
 builder.Services.AddScoped<ConfiguredMailModel>();
 builder.Services.AddHttpClient<IMailAiCompletionClient, AiCompletionClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });

@@ -4,6 +4,22 @@ namespace AiBot.Application;
 
 public static class MailEffectiveFields
 {
+    public static IReadOnlyDictionary<string, MailCandidate> Resolve(MailAnalysis analysis, MailReview? review, bool confirmedOnly = false)
+    {
+        var result = new Dictionary<string, MailCandidate>(StringComparer.Ordinal);
+        foreach (var field in analysis.Fields)
+        {
+            if (review?.ClearedFields.Contains(field.Key) == true) continue;
+            if (review?.Fields.TryGetValue(field.Key, out var manual) == true)
+            {
+                if ((!confirmedOnly || review.Confirmed) && !string.IsNullOrWhiteSpace(manual))
+                    result[field.Key] = new(manual, review.Confirmed ? "人工确认" : "人工编辑待确认", manual);
+                continue;
+            }
+            if (!field.HasConflict && field.Candidates.FirstOrDefault() is { } candidate) result[field.Key] = candidate;
+        }
+        return result;
+    }
     public static MailAnalysis ForHistory(MailAnalysis analysis, MailReview? review) => analysis with
     {
         Category = review?.Confirmed == true ? review.Category : analysis.Category,

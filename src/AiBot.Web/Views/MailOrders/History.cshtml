@@ -1,0 +1,22 @@
+@using AiBot.Application
+@using AiBot.Web.Controllers
+@model MailHistoryPage
+@{ ViewData["Title"] = "邮件版本记录"; var labels = MailFieldCatalog.Fields.ToDictionary(f => f.Key, f => f.Label); }
+<div class="page-heading"><div><h1>邮件版本记录</h1><p>@Model.Mail.Subject · 最近100个版本。历史版本仅供核对，不会覆盖当前结果。</p></div><a class="button secondary" asp-controller="MailSorting" asp-action="Details" asp-route-id="@Model.Mail.Id">返回当前邮件</a></div>
+@for (var index = 0; index < Model.Revisions.Count; index++)
+{
+    var item = Model.Revisions[index];
+    var values = MailEffectiveFields.Resolve(item.Analysis, item.Review);
+    var previous = index + 1 < Model.Revisions.Count ? MailEffectiveFields.Resolve(Model.Revisions[index + 1].Analysis, Model.Revisions[index + 1].Review) : null;
+    <section class="panel mail-panel"><div class="mail-body"><h2>版本 @item.Revision · @item.Action</h2><p>@item.At · @item.Operator · @item.Analysis.Engine · @(item.Review?.Confirmed == true ? "已复核" : "待复核")</p>
+    <p>规则 @item.Analysis.RuleVersion · 模型 @item.Analysis.RecognitionModelId · 提示词 @item.Analysis.PromptVersion</p>
+    <form asp-action="RestoreReview" method="post"><input type="hidden" name="mailId" value="@Model.Mail.Id" /><input type="hidden" name="revision" value="@Model.Mail.Revision" /><input type="hidden" name="sourceRevision" value="@item.Revision" />
+    <button class="button secondary" type="submit">以此版本有效值生成待复核草稿</button><small>当前原分析和订单事件保持原记录，历史缺项会明确清空，仍需重新复核。</small></form>
+    <table><thead><tr><th>字段</th><th>前一版本</th><th>此版本</th><th>来源</th></tr></thead><tbody>
+    @foreach (var key in values.Keys.Concat(previous?.Keys ?? []).Distinct())
+    {
+        var value = values.GetValueOrDefault(key); var old = previous?.GetValueOrDefault(key);
+        <tr><td>@labels.GetValueOrDefault(key, key)</td><td>@old?.Value</td><td>@value?.Value @(previous is not null && old?.Value != value?.Value ? "（已变化）" : "")</td><td>@value?.Source</td></tr>
+    }
+    </tbody></table></div></section>
+}

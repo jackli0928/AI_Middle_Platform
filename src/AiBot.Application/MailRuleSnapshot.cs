@@ -33,7 +33,7 @@ public sealed record MailRuleSnapshot(
         var snapshot = JsonSerializer.Deserialize<MailRuleSnapshot>(stream, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         if (snapshot is null || snapshot.Version <= 0 || snapshot.VolumeDivisor is < 1 or > 999999 ||
             snapshot.Keywords is null || snapshot.Defaults is null || snapshot.Routes is null || snapshot.Customers is null ||
-            MailSorting.Categories.Keys.Where(x => x != "review").Any(key => !snapshot.Keywords.ContainsKey(key)))
+            new[] { "request", "confirmation", "documents", "exception" }.Any(key => !snapshot.Keywords.ContainsKey(key)))
             throw new InvalidDataException("同步的邮件规则配置不完整。");
         return snapshot;
     }

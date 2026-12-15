@@ -1,0 +1,31 @@
+@using AiBot.Application
+@using AiBot.Domain
+@model MailOrderDetails
+@{ ViewData["Title"] = "订单草稿详情"; var draft = Model.Draft; var labels = MailFieldCatalog.Fields.ToDictionary(f => f.Key, f => f.Label); }
+<div class="page-heading"><div><h1>@draft.Title</h1><p>@draft.Scope · 版本 @draft.Revision · @(draft.Status == "cancelled" ? "已取消" : draft.Status == "confirmed" ? "资料已确认" : "草稿")</p></div><a class="button secondary" asp-action="Index">返回草稿列表</a></div>
+<section class="panel mail-panel"><div class="mail-body"><h2>当前有效字段</h2>
+<table><thead><tr><th>字段</th><th>值</th><th>来源</th><th>证据</th></tr></thead><tbody>
+@foreach (var item in draft.Fields) { <tr><td>@labels.GetValueOrDefault(item.Key, item.Key)</td><td>@item.Value.Value</td><td><a asp-controller="MailSorting" asp-action="Details" asp-route-id="@item.Value.SourceMailId">来源邮件</a> · 版本 @item.Value.SourceRevision · @item.Value.Source</td><td>@item.Value.Evidence</td></tr> }
+</tbody></table>
+<p>待补必填：@string.Join("、", MailFieldCatalog.Fields.Where(f => f.RequiredForBooking && !draft.Fields.ContainsKey(f.Key)).Select(f => f.Label))</p>
+</div></section>
+<section class="panel mail-panel"><div class="mail-body"><h2>关联邮件与票段</h2><ul>
+@foreach (var link in Model.Links) { <li><a asp-controller="MailSorting" asp-action="Details" asp-route-id="@link.MailId">来源邮件</a> · @link.Segment · @link.Reason · @link.Operator <a asp-action="FromMail" asp-route-id="@link.MailId" asp-route-orderId="@draft.Id">提出新建议</a></li> }
+</ul></div></section>
+<section class="panel mail-panel"><div class="mail-body"><h2>变更与操作记录（最近200条）</h2>
+@foreach (var item in Model.Events)
+{
+<article class="mail-part"><h3>@(item.Kind == "cancel" ? "取消" : item.Kind == "confirm" ? "确认资料" : item.Kind == "change" ? "变更" : "补充") · @(item.Status == "proposed" ? "待核对" : item.Status == "applied" ? "已应用" : "已拒绝")</h3>
+<p>@item.CreatedAt · 提议人 @item.Operator · 处理人 @item.AppliedBy · 处理时间 @item.DecidedAt · 票段 @item.Segment · 基于订单版本 @item.ExpectedRevision</p>
+<a asp-controller="MailSorting" asp-action="Details" asp-route-id="@item.MailId">来源邮件版本 @item.MailRevision</a>
+<ul>@foreach (var change in item.Changes) { <li>@labels.GetValueOrDefault(change.Key, change.Key)：@(change.Before ?? "未填") → @(change.After?.Value ?? "清空")<blockquote>@change.After?.Evidence</blockquote></li> }</ul>
+@if (item.Status == "proposed")
+{
+<form asp-action="Decide" method="post"><input type="hidden" name="orderId" value="@draft.Id" /><input type="hidden" name="eventId" value="@item.Id" /><input type="hidden" name="revision" value="@draft.Revision" />
+@if (item.ExpectedRevision == draft.Revision && draft.Status != "cancelled") { <button class="button primary" name="apply" value="true">人工核对并应用到草稿</button> }
+else { <p>订单已更新或取消，请拒绝此旧建议后重新生成。</p> }
+<button class="button secondary" name="apply" value="false">拒绝建议</button></form>
+}
+</article>
+}
+</div></section>

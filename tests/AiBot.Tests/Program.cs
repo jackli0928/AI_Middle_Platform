@@ -20,6 +20,22 @@ async Task Reject(Func<Task> action, string message)
 { try { await action(); } catch (ArgumentException) { Check(true, message); return; } throw new Exception("FAIL: " + message); }
 static string Token(string html) => WebUtility.HtmlDecode(Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value);
 
+if (Array.IndexOf(args, "--mail-corpus") is var corpusIndex && corpusIndex >= 0)
+{
+    if (corpusIndex + 2 >= args.Length) throw new ArgumentException("请提供模板目录和私有输出目录。");
+    MailCorpusRunner.Run(args[corpusIndex + 1], args[corpusIndex + 2]);
+    return;
+}
+
+if (Array.IndexOf(args, "--mail-evaluate") is var evaluationIndex && evaluationIndex >= 0)
+{
+    if (evaluationIndex + 1 >= args.Length) throw new ArgumentException("请提供 JSONL 标注集路径。");
+    var rulesIndex = Array.IndexOf(args, "--mail-rules");
+    if (rulesIndex >= 0 && rulesIndex + 1 >= args.Length) throw new ArgumentException("请提供邮件规则JSON路径。");
+    await MailEvaluationRunner.RunAsync(args[evaluationIndex + 1], rulesIndex < 0 ? null : args[rulesIndex + 1]);
+    return;
+}
+
 if (args.Contains("--mail-sorting"))
 {
     MailSortingTests.RunBookingInstructionChecks(Check);

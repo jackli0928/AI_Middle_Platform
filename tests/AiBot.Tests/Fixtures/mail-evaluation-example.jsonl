@@ -1,0 +1,2 @@
+{"id":"synthetic-inquiry","threadId":"synthetic-thread-1","split":"test","subject":"询价","body":"请报价\n毛重: 300","expectedCategory":"inquiry","expectedFields":{"gross":"300"},"fullyAnnotated":true}
+{"id":"synthetic-conditional-cancel","threadId":"synthetic-thread-2","split":"test","subject":"Re: 订舱申请","body":"是否取消订舱？","expectedCategory":"review","expectedFields":{},"fullyAnnotated":true}

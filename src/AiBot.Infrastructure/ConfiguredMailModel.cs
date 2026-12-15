@@ -12,7 +12,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         只输出 JSON 对象，不要 Markdown，格式：
         {"classification":null,"fields":[{"key":"mawb","value":"123-12345678","source":"body","quote":"主运单：123-12345678"}]}
         canClassify 为 true 时才可提供 classification，格式为 {"category":"request","source":"body","quote":"原文"}。
-        分类可选 request（订舱申请）、confirmation（订舱确认）、documents（文件检查）、exception（异常与变更）。
+        分类可选 request（订舱申请）、confirmation（订舱确认）、documents（文件检查）、exception（异常与变更）、inquiry（询价）、other（其他）。
         提取 keys 允许的字段，不确定则省略。quote 必须逐字出现在指定来源；value 必须逐字出现在 quote 中。
         value 保留原文格式，不要自行规范化日期、单位，不从历史引用中推断当前已确认事实。
         """;
@@ -31,21 +31,13 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         if (keys.Count == 0 && !canClassify)
             return analysis with { Engine = analysis.Engine + " · 无需 AI 补全" };
 
-        var sources = new Dictionary<string, string> { ["subject"] = Cap(mail.Subject, 300), ["body"] = Cap(analysis.Body, 3500) };
-        var warnings = analysis.Warnings.ToList();
-        if (mail.Subject.Length > 300 || analysis.Body.Length > 3500 || analysis.Attachments.Count > 4 ||
-            analysis.Attachments.Take(4).Any(a => a.Preview.Length > 1200))
-            warnings.Add("AI 输入已截断，结果未覆盖完整邮件和所有附件，请核对原件。");
-        if (analysis.Attachments.Any(a => a.Note is not null)) warnings.Add("部分附件不可完整读取，请核对原件。");
-        analysis = analysis with { Warnings = warnings.Distinct().ToArray(), RecognitionModelId = modelId, PromptVersion = "mail-v2" };
-        var labels = new Dictionary<string, string> { ["subject"] = "主题", ["body"] = "正文" };
-        for (var i = 0; i < Math.Min(analysis.Attachments.Count, 4); i++)
-        {
-            var attachment = analysis.Attachments[i];
-            if (string.IsNullOrWhiteSpace(attachment.Preview)) continue;
-            sources["attachment-" + i] = Cap(attachment.Preview, 1200);
-            labels["attachment-" + i] = attachment.Name;
-        }
+        var input = MailAiContextBuilder.Build(mail.Subject, analysis, keys);
+        var sources = input.Sources;
+        var labels = input.Labels;
+        // Validate against original sources as well, preventing artificial joins from becoming evidence.
+        var originals = new Dictionary<string, string> { ["subject"] = mail.Subject, ["body"] = MailIntentRules.CurrentBody(analysis.Body) };
+        for (var i = 0; i < analysis.Attachments.Count; i++) originals["attachment-" + i] = analysis.Attachments[i].Preview;
+        analysis = analysis with { Warnings = input.Warnings, RecognitionModelId = modelId, PromptVersion = "mail-v3" };
 
         try
         {
@@ -63,7 +55,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 candidates.ValueKind != JsonValueKind.Array) throw new JsonException();
 
             var category = analysis.Category;
-            if (canClassify && root.TryGetProperty("classification", out var suggested) && Evidence(suggested, sources))
+            if (canClassify && root.TryGetProperty("classification", out var suggested) && Evidence(suggested, sources) && Evidence(suggested, originals))
             {
                 var value = Read(suggested, "category");
                 if (MailSorting.Categories.ContainsKey(value)) category = value;
@@ -76,7 +68,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 var key = Read(entry, "key");
                 var value = Read(entry, "value");
                 var quote = Read(entry, "quote");
-                if (!keys.Contains(key) || !Evidence(entry, sources) || value.Length is 0 or > 1500 ||
+                if (!keys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || value.Length is 0 or > 1500 ||
                     !quote.Contains(value, StringComparison.Ordinal))
                     continue;
                 var definition = MailFieldCatalog.Fields.First(f => f.Key == key);
@@ -97,6 +89,9 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
             var outcome = added == 0 && category == analysis.Category ? "无可采纳结果" : $"补全 {added} 项";
             if (category != analysis.Category) outcome += "，已补充分类";
             return analysis with { Category = category, Fields = analysis.Fields.Select(f => fields[f.Key]).ToArray(), AiSuggestions = suggestions,
+                Classification = analysis.Classification is { } classification && canClassify ? classification with {
+                    ContentCategory = category, Intents = classification.Intents.Append(category).Distinct().ToArray() } : analysis.Classification,
+                PipelineStages = analysis.PipelineStages.Append("selected-mail-model").ToArray(),
                 Engine = $"{analysis.Engine} · {model.Name}（{outcome}，差异建议 {suggestions.Count} 项）" };
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is
@@ -106,7 +101,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         }
     }
 
-    private static bool Evidence(JsonElement item, Dictionary<string, string> sources)
+    private static bool Evidence(JsonElement item, IReadOnlyDictionary<string, string> sources)
     {
         var quote = Read(item, "quote");
         return quote.Length is > 0 and <= 500 && sources.TryGetValue(Read(item, "source"), out var text) &&
@@ -117,7 +112,5 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 
-    private static string Cap(string value, int maximum) => value.Length <= maximum ? value :
-        value[..(char.IsHighSurrogate(value[maximum - 1]) ? maximum - 1 : maximum)];
 
 }

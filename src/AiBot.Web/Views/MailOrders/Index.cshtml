@@ -1,0 +1,19 @@
+@using AiBot.Domain
+@model IReadOnlyList<MailOrderDraft>
+@{ ViewData["Title"] = "邮件订单草稿"; }
+<div class="page-heading"><div><h1>邮件订单草稿</h1><p>邮件证据整理为草稿。关联、字段变更和状态动作均需人工核对，不向外部系统建单。</p></div>
+<a class="button secondary" asp-controller="MailSorting" asp-action="Index">返回邮件待办</a></div>
+<section class="panel mail-panel"><div class="mail-body">
+<h2>新建草稿</h2>
+<form asp-action="Create" method="post" class="mail-fields">
+<input type="hidden" name="creationKey" value="@Guid.NewGuid()" />
+<div class="field"><label for="scope">客户/业务范围</label><input id="scope" name="scope" maxlength="150" required /></div>
+<div class="field"><label for="title">草稿名称</label><input id="title" name="title" maxlength="200" required /></div>
+<button class="button primary" type="submit">新建草稿</button>
+</form></div></section>
+<section class="panel mail-panel"><div class="mail-body">
+<form method="get"><label for="filter">按客户/业务范围精确筛选</label><input id="filter" name="scope" maxlength="150" /><button class="button secondary">查询</button></form>
+<p>显示最近100份草稿。</p>
+<table><thead><tr><th>客户/业务范围</th><th>草稿</th><th>版本</th><th>状态</th></tr></thead><tbody>
+@foreach (var item in Model) { <tr><td>@item.Scope</td><td><a asp-action="Details" asp-route-id="@item.Id">@item.Title</a></td><td>@item.Revision</td><td>@(item.Status == "cancelled" ? "已取消" : item.Status == "confirmed" ? "资料已确认" : "草稿")</td></tr> }
+</tbody></table></div></section>

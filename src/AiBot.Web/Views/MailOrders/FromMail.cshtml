@@ -1,0 +1,35 @@
+@using AiBot.Application
+@using AiBot.Web.Controllers
+@model MailOrderSource
+@{ ViewData["Title"] = "关联订单草稿"; var mail = Model.Mail; }
+<div class="page-heading"><div><h1>关联订单草稿</h1><p>@mail.Subject</p></div><a class="button secondary" asp-controller="MailSorting" asp-action="Details" asp-route-id="@mail.Id">返回邮件</a></div>
+<section class="panel mail-panel"><div class="mail-body"><h2>新票：创建草稿</h2>
+<form asp-action="Create" method="post" class="mail-fields"><input type="hidden" name="mailId" value="@mail.Id" />
+<input type="hidden" name="creationKey" value="@Guid.NewGuid()" />
+<div class="field"><label for="scope">客户/业务范围</label><input id="scope" name="scope" maxlength="150" required /></div>
+<div class="field"><label for="title">草稿名称</label><input id="title" name="title" maxlength="200" required /></div><button class="button secondary">创建并选择</button></form>
+<h2>已有票：人工选择草稿</h2><p>回复链和相同航线不自动证明属于同一票。请核对客户、业务号及货物；可按不同票段将同封邮件分别关联到多份草稿。</p>
+<ul>@foreach (var order in Model.Orders.Where(o => o.Status != "cancelled")) { <li><a asp-action="FromMail" asp-route-id="@mail.Id" asp-route-orderId="@order.Id">@order.Scope · @order.Title · 版本 @order.Revision</a></li> }</ul>
+</div></section>
+@if (Model.Selected is { } draft)
+{
+<section class="panel mail-panel"><div class="mail-body"><h2>向 @draft.Title 提出建议</h2><p>客户/业务范围：@draft.Scope。仅选择属于当前票的字段；未选择的字段不修改。候选冲突可在此为本票明确选择，但不会更改原邮件复核结果。</p>
+<form asp-action="Propose" method="post">
+<input type="hidden" name="orderId" value="@draft.Id" /><input type="hidden" name="revision" value="@draft.Revision" />
+<input type="hidden" name="mailId" value="@mail.Id" /><input type="hidden" name="mailRevision" value="@mail.Revision" />
+<div class="mail-fields">
+<div class="field"><label for="segment">票段标识</label><input id="segment" name="segment" maxlength="80" required placeholder="例如客户参考号或票1" /></div>
+<div class="field"><label for="reason">关联依据</label><input id="reason" name="reason" maxlength="1000" required placeholder="核对了哪些编号、客户或原文" /></div>
+<div class="field"><label for="kind">动作</label><select id="kind" name="kind"><option value="supplement">补充缺项</option><option value="change">变更已有字段</option><option value="confirm">确认资料完整（不选择字段）</option><option value="cancel">取消草稿（不选择字段）</option></select></div>
+@foreach (var field in mail.Analysis.Fields)
+{
+    var choices = field.Candidates.Select(c => c.Value).ToList();
+    if (mail.Review?.Confirmed == true && mail.Review.Fields.TryGetValue(field.Key, out var manual)) choices.Insert(0, manual);
+    if (mail.Review?.ClearedFields.Contains(field.Key) == true) { continue; }
+    if (choices.Count == 0) { continue; }
+    <div class="field"><label for="selected-@field.Key">@field.Label · 当前草稿：@(draft.Fields.GetValueOrDefault(field.Key)?.Value ?? "未填")</label>
+    <select id="selected-@field.Key" name="selected[@field.Key]"><option value="">不使用此字段</option>@foreach (var value in choices.Distinct()) { <option value="@value">@value</option> }</select></div>
+}
+</div><button class="button primary" type="submit">生成待核对建议</button>
+</form></div></section>
+}

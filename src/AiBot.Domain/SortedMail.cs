@@ -18,10 +18,13 @@ public sealed record MailAnalysis(string Category, string Body, IReadOnlyList<Ma
     public int? RuleVersion { get; init; }
     public Guid? RecognitionModelId { get; init; }
     public string? PromptVersion { get; init; }
+    public MailClassification? Classification { get; init; }
+    public IReadOnlyList<string> PipelineStages { get; init; } = [];
 }
 public sealed record MailReview(string Category, Dictionary<string, string> Fields, bool Confirmed)
 {
     public IReadOnlyList<string> ClearedFields { get; init; } = [];
+    public int? RestoredFromRevision { get; init; }
 }
 public sealed record SortedMail(Guid Id, string Fingerprint, string Subject, string Sender, string Source,
     DateTimeOffset ReceivedAt, int Revision, MailAnalysis Analysis, MailReview? Review);
@@ -31,3 +34,7 @@ public sealed record MailListItem(Guid Id, string Subject, string Sender, string
     public IReadOnlyDictionary<string, string> Summary { get; init; } = new Dictionary<string, string>();
 }
 public sealed record MailAudit(string Action, string Operator, DateTimeOffset At);
+public sealed record MailClassification(string? RoutingCategory, string ContentCategory,
+    IReadOnlyList<string> Intents, string? LockedCategory, string LockSource);
+public sealed record MailRevision(int Revision, MailAnalysis Analysis, MailReview? Review,
+    string Action, string Operator, DateTimeOffset At);

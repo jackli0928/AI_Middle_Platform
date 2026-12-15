@@ -11,7 +11,7 @@ using NpgsqlTypes;
 
 namespace AiBot.Infrastructure;
 
-public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOptions> options,
+public sealed partial class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOptions> options,
     MailModelSuggestions model, LegacyMailAnalyzer? legacy = null, LegacyMailRuleSource? rules = null, IMailboxSettings? mailboxes = null, IMailRuleSettings? ruleSettings = null, ConfiguredMailModel? configuredModel = null) : IMailSorting
 {
     private NpgsqlConnection Connection => (NpgsqlConnection)db.Database.GetDbConnection();
@@ -54,19 +54,10 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
 
     private static IReadOnlyDictionary<string, string> ReadSummary(string? analysis, string? review)
     {
-        var summary = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (analysis is not null)
-            foreach (var field in JsonSerializer.Deserialize<MailField[]>(analysis, Json) ?? [])
-                if (!field.HasConflict && field.Candidates.FirstOrDefault() is { Value.Length: > 0 } candidate)
-                    summary[field.Key] = candidate.Value;
-        if (review is not null && JsonSerializer.Deserialize<MailReview>(review, Json) is { } manual)
-        {
-            foreach (var (key, value) in manual.Fields)
-                if (SummaryKeys.Contains(key) && !string.IsNullOrWhiteSpace(value))
-                    summary[key] = value;
-            foreach (var key in manual.ClearedFields) summary.Remove(key);
-        }
-        return summary;
+        var fields = analysis is null ? [] : JsonSerializer.Deserialize<MailField[]>(analysis, Json) ?? [];
+        var manual = review is null ? null : JsonSerializer.Deserialize<MailReview>(review, Json);
+        return MailEffectiveFields.Resolve(new("review", "", fields, [], "", []), manual)
+            .Where(x => SummaryKeys.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value.Value);
     }
 
     public async Task<SortedMail?> FindAsync(Guid id, CancellationToken ct)
@@ -106,7 +97,8 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         var snapshot = await ReadRulesAsync(ct);
         var route = await RouteAsync(mime, snapshot, ct);
         var fixedCategory = MailSorting.Categories.ContainsKey(category ?? "") ? category : snapshot?.RouteAsHint == true ? null : route;
-        var analysis = await AnalyzeAsync(raw, mime, fixedCategory, null, snapshot, ct);
+        var analysis = await AnalyzeAsync(raw, mime, fixedCategory, null, snapshot, ct, route: route,
+            lockSource: category is not null ? "manual" : "route");
         if (snapshot is { AutoUseRecognitionModel: true, RecognitionModelId: { } selected } && configuredModel is not null)
         {
             try
@@ -144,9 +136,9 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
     }
 
     public Task<bool> ReviewAsync(SortedMail mail, MailReview review, string actor, CancellationToken ct) =>
-        UpdateAsync(mail, "review", review, review.Confirmed ? "确认复核" : "保存复核", actor, ct);
+        UpdateAsync(mail, "review", review, review.RestoredFromRevision is { } source ? $"从版本{source}生成复核草稿" : review.Confirmed ? "确认复核" : "保存复核", actor, ct);
 
-    public async Task<bool> ReanalyzeAsync(SortedMail mail, string actor, CancellationToken ct, bool useConfiguredModel = false)
+    public async Task<bool> ReanalyzeAsync(SortedMail mail, string actor, CancellationToken ct, bool useConfiguredModel = false, bool unlockClassification = false)
     {
         await db.Database.OpenConnectionAsync(ct);
         await using var command = new NpgsqlCommand("SELECT original, fixed_category FROM ai_bot.sorted_mail WHERE id = @id", Connection);
@@ -160,13 +152,15 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
             category = mail.Review?.Category ?? (reader.IsDBNull(1) ? null : reader.GetString(1));
         }
         var snapshot = await ReadRulesAsync(ct);
+        if (unlockClassification) category = null;
         if (useConfiguredModel && (snapshot?.RecognitionModelId is null || configuredModel is null))
             throw new InvalidMailException("请先在邮件识别规则中选择邮件分拣使用的 AI 模型接口。");
         var mime = MailMessageReader.Read(raw);
-        var analysis = await AnalyzeAsync(raw, mime, category, mail.Fingerprint, snapshot, ct, useConfiguredModel);
+        var analysis = await AnalyzeAsync(raw, mime, category, mail.Fingerprint, snapshot, ct, useConfiguredModel,
+            mail.Analysis.Classification?.RoutingCategory, mail.Review is not null ? "manual" : mail.Analysis.Classification?.LockSource ?? "legacy_unknown");
         if (useConfiguredModel)
             analysis = await configuredModel!.SuggestAsync(snapshot!.RecognitionModelId!.Value, mail, analysis, category, ct);
-        return await UpdateAsync(mail, "analysis", analysis, useConfiguredModel ? "AI 辅助识别" : "重新识别", actor, ct);
+        return await UpdateAsync(mail, "analysis", analysis, unlockClassification ? "解除分类锁定并重新识别" : useConfiguredModel ? "AI 辅助识别" : "重新识别", actor, ct, unlockClassification);
     }
 
     public async Task<byte[]?> OriginalAsync(Guid id, CancellationToken ct)
@@ -185,54 +179,6 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
         await using var command = new NpgsqlCommand("SELECT id FROM ai_bot.sorted_mail WHERE fingerprint = @fingerprint", Connection);
         command.Parameters.AddWithValue("fingerprint", fingerprint);
         return await command.ExecuteScalarAsync(ct) as Guid?;
-    }
-
-    private async Task<MailAnalysis> AnalyzeAsync(byte[] raw, MimeMessage mime, string? category, string? existing, MailRuleSnapshot? snapshot, CancellationToken ct, bool rulesOnly = false)
-    {
-        var references = mime.References.Reverse().Prepend(mime.InReplyTo).OfType<string>()
-            .Where(x => !string.IsNullOrWhiteSpace(x)).Take(20).Select(MessageKey).Distinct().Where(x => x != existing).ToArray();
-        List<MailAnalysis> related = [];
-        if (references.Length > 0)
-        {
-            await using var command = new NpgsqlCommand("""
-                SELECT analysis::text, review::text
-                FROM ai_bot.sorted_mail WHERE fingerprint = ANY(@refs)
-                ORDER BY array_position(@refs, fingerprint) LIMIT 5
-                """, Connection);
-            command.Parameters.AddWithValue("refs", references);
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                var history = JsonSerializer.Deserialize<MailAnalysis>(reader.GetString(0), Json)!;
-                var review = reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<MailReview>(reader.GetString(1), Json);
-                related.Add(MailEffectiveFields.ForHistory(history, review));
-            }
-        }
-        var subject = MailMessageReader.Trim(mime.Subject, 1000);
-        var result = MailSortingRules.Analyze(subject, MailMessageReader.Body(mime), MailMessageReader.Previews(mime),
-            references, category, related, snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000), snapshot);
-        // Historical originals bypass confirmed-value and shipment identity checks; use guarded native history instead.
-        var original = legacy is null ? null : await legacy.AnalyzeAsync(raw, result, category, ct, null, snapshot,
-            allowOllama: !rulesOnly && snapshot is null);
-        var parsed = original ?? result;
-        DateOnly? mailDate = mime.Headers.Contains(HeaderId.Date) && mime.Date != DateTimeOffset.MinValue
-            ? DateOnly.FromDateTime(mime.Date.Date) : null;
-        var enriched = BookingInstructionRules.Enrich(parsed, subject, mailDate, categoryLocked: category is not null);
-        var directForms = MailSortingRules.ExtractBookingForms(MailMessageReader.DirectPreviews(mime, result.Attachments));
-        IReadOnlyList<MailField> bookingForms = original?.BookingFormFields ?? directForms;
-        if (original is not null)
-            foreach (var corrected in directForms.Where(field => field.Key == "volume" &&
-                         field.Candidates.Count == 1 && field.Candidates[0].Evidence.StartsWith("PDF 货量表 Measurement/CBM 列 · ", StringComparison.Ordinal)))
-            {
-                var source = corrected.Candidates[0].Source;
-                bookingForms = bookingForms.Where(field => field.Key != corrected.Key || field.RequiresReview ||
-                    !field.Candidates.Any(candidate => candidate.Source == source)).Append(corrected).ToArray();
-            }
-        var resolved = BookingFormPriority.Apply(enriched, bookingForms,
-            snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000));
-        var final = original is not null || rulesOnly || snapshot is not null
-            ? resolved : await model.SuggestAsync(subject, resolved, category, ct);
-        return final with { RuleVersion = snapshot?.Version };
     }
 
     private async Task<MailRuleSnapshot?> ReadRulesAsync(CancellationToken ct) =>
@@ -268,17 +214,22 @@ public sealed class PostgresMailSorting(BotDbContext db, IOptions<MailSortingOpt
     private static string MessageKey(string id) =>
         "id:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id.Trim().Trim('<', '>'))));
 
-    private async Task<bool> UpdateAsync<T>(SortedMail mail, string column, T value, string action, string actor, CancellationToken ct)
+    private async Task<bool> UpdateAsync<T>(SortedMail mail, string column, T value, string action, string actor, CancellationToken ct, bool unlockClassification = false)
     {
         await db.Database.OpenConnectionAsync(ct);
         await using var transaction = await Connection.BeginTransactionAsync(ct);
         var sql = column == "review"
             ? "UPDATE ai_bot.sorted_mail SET review = @value, revision = revision + 1 WHERE id = @id AND revision = @revision"
-            : "UPDATE ai_bot.sorted_mail SET analysis = @value, review = CASE WHEN review IS NULL THEN NULL ELSE jsonb_set(review, '{confirmed}', 'false'::jsonb) END, revision = revision + 1 WHERE id = @id AND revision = @revision";
+            : """
+              UPDATE ai_bot.sorted_mail SET analysis = @value, fixed_category = CASE WHEN @unlock THEN NULL ELSE fixed_category END,
+                review = CASE WHEN review IS NULL THEN NULL WHEN @unlock THEN jsonb_set(jsonb_set(review, '{confirmed}', 'false'::jsonb), '{category}', @value->'category')
+                ELSE jsonb_set(review, '{confirmed}', 'false'::jsonb) END, revision = revision + 1 WHERE id = @id AND revision = @revision
+              """;
         await using var command = new NpgsqlCommand(sql, Connection, transaction);
         command.Parameters.AddWithValue("value", NpgsqlDbType.Jsonb, JsonSerializer.Serialize(value, Json));
         command.Parameters.AddWithValue("id", mail.Id);
         command.Parameters.AddWithValue("revision", mail.Revision);
+        if (column == "analysis") command.Parameters.AddWithValue("unlock", unlockClassification);
         if (await command.ExecuteNonQueryAsync(ct) != 1) return false;
         await AddAuditAsync(transaction, mail.Id, action, actor, ct);
         await transaction.CommitAsync(ct);
