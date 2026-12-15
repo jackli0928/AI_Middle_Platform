@@ -41,6 +41,7 @@ internal static class MailEvaluationRunner
             var parsed = await backend.ParseAsync(item, raw);
             var enriched = BookingInstructionRules.Enrich(parsed, item.Subject, item.MailDate);
             var resolved = BookingFormPriority.Apply(enriched, evaluationPath == "python" ? parsed.BookingFormFields : MailSortingRules.ExtractBookingForms((item.Attachments ?? []).Where(a => a.IsDirect)), divisor);
+            resolved = MailAttachmentFacts.Apply(resolved, item.Subject);
             var classified = MailOrderSegmentRules.Apply(MailIntentRules.Classify(resolved, item.Subject, null, null, "none"), divisor, snapshot);
             var result = await backend.ApplyAsync(item, classified);
             timer.Stop();

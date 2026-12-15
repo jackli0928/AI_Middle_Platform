@@ -9,7 +9,6 @@ using MimeKit;
 using System.Net;
 using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
-using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace AiBot.Infrastructure;
 
@@ -171,7 +170,29 @@ internal static class MailMessageReader
         using var pdf = PdfDocument.Open(stream);
         var result = new StringBuilder();
         for (var page = 1; page <= Math.Min(pdf.NumberOfPages, 10) && result.Length < PreviewLimit; page++)
-            result.AppendLine(ContentOrderTextExtractor.GetText(pdf.GetPage(page)));
+        {
+            var current = pdf.GetPage(page);
+            var words = current.GetWords().OrderByDescending(w => w.BoundingBox.Bottom).ThenBy(w => w.BoundingBox.Left).ToArray();
+            if (words.Length == 0) continue;
+            var rows = new List<List<UglyToad.PdfPig.Content.Word>>();
+            foreach (var word in words)
+            {
+                var row = rows.LastOrDefault();
+                if (row is null || Math.Abs(row[0].BoundingBox.Bottom - word.BoundingBox.Bottom) > Math.Max(2, word.BoundingBox.Height * 0.35))
+                    rows.Add([word]);
+                else row.Add(word);
+            }
+            foreach (var row in rows)
+            {
+                var ordered = row.OrderBy(w => w.BoundingBox.Left).ToArray();
+                for (var i = 0; i < ordered.Length; i++)
+                {
+                    if (i > 0) result.Append(ordered[i].BoundingBox.Left - ordered[i - 1].BoundingBox.Right > 18 ? '\t' : ' ');
+                    result.Append(ordered[i].Text);
+                }
+                result.AppendLine();
+            }
+        }
         return result.ToString();
     }
 

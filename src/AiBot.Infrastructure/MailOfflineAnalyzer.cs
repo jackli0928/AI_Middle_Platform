@@ -18,6 +18,7 @@ public static class MailOfflineAnalyzer
         var enriched = BookingInstructionRules.Enrich(native, subject, date);
         var forms = MailSortingRules.ExtractBookingForms(MailMessageReader.DirectPreviews(mail, native.Attachments));
         var resolved = BookingFormPriority.Apply(enriched, forms, divisor);
+        resolved = MailAttachmentFacts.Apply(resolved, subject);
         return (resolved, MailOrderSegmentRules.Apply(MailIntentRules.Classify(resolved, subject, null, null, "none"), divisor, snapshot));
     }
 }

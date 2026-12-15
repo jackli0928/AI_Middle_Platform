@@ -6,7 +6,8 @@ public static class MailFieldCatalog
 {
     public static IReadOnlyList<MailFieldDefinition> Fields { get; } =
     [
-        new("customer", "委托客户", "text", "基础信息", true, "客户", "客户名称", "委托方", "委托方名称", "委托单位", "委托公司", "customer", "booking customer"),
+        new("customer", "委托客户", "text", "基础信息", true, "客户", "客户名称", "客户公司名称", "委托客户名称", "订舱客户", "委托方", "委托方名称", "委托单位", "委托公司", "customer", "booking customer"),
+        new("customer_en", "委托客户英文名称", "text", "基础信息", false, "customer company name (english)"),
         new("salesperson", "销售员", "text", "基础信息", true, "salesperson", "业务"),
         new("service", "主服务项", "fixed", "基础信息", true),
         new("internal_reference", "内部业务编号", "text", "委托属性", false, "内部业务编号"),
@@ -63,7 +64,7 @@ public static class MailFieldCatalog
         new("master_consignee_contact", "主单收货人联系方式", "text", "运单当事方", false),
         new("house_shipper", "分单发货人", "text", "运单当事方", false),
         new("house_consignee", "分单收货人", "text", "运单当事方", false),
-        new("document_shipper", "附件托运人（运单层级待确认）", "text", "运单当事方", false, "托运人及地址", "from shipper", "shipper"),
-        new("document_consignee", "附件收货人（运单层级待确认）", "text", "运单当事方", false, "收货人及地址", "consignee", "cinsignee"),
+        new("document_shipper", "附件托运人（运单层级待确认）", "text", "运单当事方", false, "发货人", "托运人", "托运人及地址", "from shipper", "shipper"),
+        new("document_consignee", "附件收货人（运单层级待确认）", "text", "运单当事方", false, "收货人", "收货人及地址", "consignee", "cinsignee"),
     ];
 }

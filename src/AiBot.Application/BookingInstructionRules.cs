@@ -107,6 +107,15 @@ public static partial class BookingInstructionRules
                     if (fields["quoted_freight"].Candidates.Count == 0)
                         Add("quoted_freight", price.Value, source, price.Value);
                 }
+                if (Regex.IsMatch(line, @"^卖价\s*[:：]"))
+                {
+                    var rates = Regex.Matches(line, @"(?<![\d.])(?<price>\d+(?:\.\d+)?)\s*/\s*(?:KGS?|K|公斤)(?![A-Z])", RegexOptions.IgnoreCase);
+                    if (rates.Count == 1)
+                    {
+                        Add("sell_rate", rates[0].Groups["price"].Value, source, line);
+                        if (fields["quoted_freight"].Candidates.Count == 0) Add("quoted_freight", line, source, line);
+                    }
+                }
                 foreach (Match instruction in Handling().Matches(line))
                     if (handling.Count < 12 && !handling.Any(candidate => candidate.Value == instruction.Value))
                         handling.Add(new(instruction.Value, source, instruction.Value));

@@ -25,10 +25,10 @@ public static class MailAiContextBuilder
         foreach (var item in readable)
         {
             var id = "attachment-" + item.Index;
-            sources[id] = Select(item.Attachment.Preview, 2000, terms);
+            sources[id] = Select(item.Attachment.Preview, 4000, terms);
             labels[id] = item.Attachment.Name;
         }
-        if (subject.Length > 600 || MailIntentRules.CurrentBody(analysis.Body).Length > 6000 || analysis.Attachments.Count > readable.Length || readable.Any(x => x.Attachment.Preview.Length > 2000))
+        if (subject.Length > 600 || MailIntentRules.CurrentBody(analysis.Body).Length > 6000 || analysis.Attachments.Count > readable.Length || readable.Any(x => x.Attachment.Preview.Length > 4000))
             warnings.Add("AI 输入按字段相关性选取片段，未覆盖完整邮件或所有附件，请核对原件。");
         if (analysis.Attachments.Any(a => a.Note is not null)) warnings.Add("部分附件不可完整读取，请核对原件。");
         return new(sources, labels, warnings.Distinct().ToArray());

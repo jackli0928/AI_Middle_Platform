@@ -188,6 +188,8 @@ public static partial class MailSortingRules
                 Observe(fields, "volume", cargo.Groups[4].Value, source, line);
                 if (cargo.Groups[2].Success) Observe(fields, "packaging", cargo.Groups[2].Value, source, line);
             }
+            foreach (Match booking in Regex.Matches(line, @"\bBOOKING\s*(?:NO\.?|REF(?:ERENCE)?\.?)\s*[:：#]\s*(?<id>[A-Z0-9][A-Z0-9/-]{3,40})(?![A-Z0-9])", RegexOptions.IgnoreCase))
+                Observe(fields, "booking", booking.Groups["id"].Value, source, booking.Value);
         }
     }
 
@@ -197,6 +199,12 @@ public static partial class MailSortingRules
         if (FindLabel(label) is not { } field) return;
         var value = input.Trim();
         if (value.Length is 0 or > 1500) return;
+        if (Regex.IsMatch(value, @"^(?:公司名\s*\(?company\)?|地址\s*\(?add\)?|联系人\s*\(?contact\)?|待填|后补|待定|N/?A|TBA)(?:[，,；;\s(（]|$)", RegexOptions.IgnoreCase)) return;
+        if (field.Key is "document_shipper" or "document_consignee" && Regex.IsMatch(value, @"^(?:发货人|收货人|托运人)?公司名(?:称)?[、，,（(]")) return;
+        if (field.Key == "dimensions" && !Regex.IsMatch(value, @"\d.*(?:[*x×]|cm|mm|厘米|米)", RegexOptions.IgnoreCase)) return;
+        if (field.Key == "document_shipper" && Regex.IsMatch(evidence, @"Mobile|Tel|电话|手机", RegexOptions.IgnoreCase) &&
+            Regex.Match(value, @"^S\s*/\s*(?<name>[\p{IsCJKUnifiedIdeographs}]{2,40})(?:\s|$)", RegexOptions.IgnoreCase) is { Success: true } party)
+            value = party.Groups["name"].Value;
         if (field.Kind is "airport" or "currency")
         {
             value = BookingInstructionRules.CanonicalValue(field.Key, value.ToUpperInvariant());
@@ -234,6 +242,11 @@ public static partial class MailSortingRules
     private static MailFieldDefinition? FindLabel(string label)
     {
         if (Labels.TryGetValue(LabelId(label.Trim()), out var field)) return field;
+        if (label.Contains('/'))
+        {
+            var bilingual = label.Split('/').Select(p => Labels.GetValueOrDefault(LabelId(p.Trim()))).OfType<MailFieldDefinition>().DistinctBy(f => f.Key).ToArray();
+            if (bilingual.Length == 1) return bilingual[0];
+        }
         var suffix = label.IndexOfAny(['(', '（', '⏎']);
         return suffix > 0 ? Labels.GetValueOrDefault(LabelId(label[..suffix])) : null;
     }

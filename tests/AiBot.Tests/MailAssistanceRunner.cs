@@ -25,6 +25,7 @@ internal static class MailAssistanceRunner
             var classified = MailIntentRules.Classify(raw, row.Subject, null, null, "none");
             var enriched = BookingInstructionRules.Enrich(classified, row.Subject, row.MailDate);
             var baseline = MailOrderSegmentRules.Apply(BookingFormPriority.Apply(enriched, MailSortingRules.ExtractBookingForms((row.Attachments ?? []).Where(a => a.IsDirect)), divisor), divisor, backend.Rules);
+            baseline = MailAttachmentFacts.Apply(baseline, row.Subject);
             var result = await backend.ApplyAsync(row, baseline);
             var before = MailEffectiveFields.Resolve(baseline, null);
             var after = MailEffectiveFields.Resolve(result, null);

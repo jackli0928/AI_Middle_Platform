@@ -57,6 +57,7 @@ public sealed partial class PostgresMailSorting
             }
         var resolved = BookingFormPriority.Apply(enriched, bookingForms,
             snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000));
+        resolved = MailAttachmentFacts.Apply(resolved, subject);
         var final = original is not null || rulesOnly || snapshot is not null
             ? resolved : await model.SuggestAsync(subject, resolved, category, ct);
         var contexts = new List<MailOrderContext>();

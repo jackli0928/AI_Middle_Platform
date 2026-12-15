@@ -15,6 +15,17 @@ public static class TestRunner
 public static async Task Main(string[] args)
 {
 var checks = 0;
+if (Array.IndexOf(args, "--mail-refresh-case") is var refreshIndex && refreshIndex >= 0)
+{
+    if (refreshIndex + 3 >= args.Length || !Guid.TryParse(args[refreshIndex + 1], out var refreshId) || !int.TryParse(args[refreshIndex + 2], out var refreshRevision))
+        throw new ArgumentException("请提供邮件ID、预期版本及私有验证目录。");
+    await MailInspectionRunner.RefreshAsync(refreshId, refreshRevision, args[refreshIndex + 3]); return;
+}
+if (Array.IndexOf(args, "--mail-inspect") is var inspectIndex && inspectIndex >= 0)
+{
+    if (inspectIndex + 1 >= args.Length) throw new ArgumentException("请提供私有诊断目录。");
+    await MailInspectionRunner.RunAsync(args[inspectIndex + 1]); return;
+}
 foreach (var command in new[] { "--mail-ocr-probe", "--mail-release-prepare", "--mail-release-apply" })
 {
     var position = Array.IndexOf(args, command); if (position < 0) continue;
@@ -98,6 +109,7 @@ if (args.Contains("--mail-sorting"))
     MailSortingRegressionTests.Run(Check);
     await MailAnnotationTests.RunAsync(Check);
     await MailPathTests.RunAsync(Check);
+    MailCustomerTests.Run(Check);
     if (args.Contains("--postgres")) await MailSortingRegressionTests.RunDatabaseAsync(Check);
     Console.WriteLine($"{checks} mail sorting checks passed (synthetic regression; not production accuracy).");
     return;
