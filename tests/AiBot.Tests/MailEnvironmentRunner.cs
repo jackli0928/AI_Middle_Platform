@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace AiBot.Tests;
@@ -45,7 +46,7 @@ internal static class MailEnvironmentRunner
         {
             var provider = DataProtectionProvider.Create(new DirectoryInfo(keysPath), b => b.SetApplicationName("Li.AiBot").DisableAutomaticKeyGeneration());
             var secrets = new SecretProtector(provider);
-            using var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            using var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(190) };
             foreach (var purpose in new[] { "mail", "ocr" })
             {
                 var id = purpose == "mail" ? rules?.RecognitionModelId : rules?.OcrModelId;
@@ -57,11 +58,11 @@ internal static class MailEnvironmentRunner
                     _ = secrets.Unprotect(model.ProtectedApiKey);
                     if (purpose == "mail")
                     {
-                        var reply = await new AiCompletionClient(client, secrets).CompleteMailAsync(model,
+                        var reply = await new MailCompletionClient(client, secrets, Options.Create(options)).CompleteMailAsync(model,
                             "这是邮件接口连通性测试。只输出JSON对象{\"status\":\"ok\"}，不执行其他任务。", "synthetic test; no email or business data", default);
                         using var result = JsonDocument.Parse(reply);
                         if (!result.RootElement.TryGetProperty("status", out var status) || status.GetString() != "ok") throw new InvalidDataException("synthetic output mismatch");
-                        var suggestions = new ConfiguredMailModel(repo, new AiCompletionClient(client, secrets));
+                        var suggestions = new ConfiguredMailModel(repo, new MailCompletionClient(client, secrets, Options.Create(options)));
                         var sample = new MailAnalysis("request", "订舱申请（合成测试）\n此次委托客户：合成客户甲。\n毛重:42\n计划2026年12月20日起飞。\n航班号CZ999", [
                             new("customer", "委托客户", []), new("gross", "毛重", [new("99", "合成旧规则", "99")]),
                             new("etd", "ETD", []), new("flight", "航班号", [])], [], "synthetic", []);
@@ -104,7 +105,9 @@ internal static class MailEnvironmentRunner
             databaseMode = "read-only; no migrations/no writes", pendingMigrations = db.Database.GetMigrations().Except(applied).ToArray(),
             selectedMailModel = rules?.RecognitionModelId, selectedOcrModel = rules?.OcrModelId,
             asyncEnabled = rules?.AsyncAnalysis ?? false, ruleSettingsSaved = rules is not null,
-            legacy = new { pythonConfigured = !string.IsNullOrWhiteSpace(options.PythonExecutable), pythonExists = File.Exists(options.PythonExecutable),
+            mailCallBudget = new { options.ModelTimeoutSeconds, options.ModelMaxOutputTokens },
+            legacy = new { enabled = options.EnableLegacyParser, retired = !options.EnableLegacyParser,
+                pythonConfigured = !string.IsNullOrWhiteSpace(options.PythonExecutable), pythonExists = File.Exists(options.PythonExecutable),
                 parserConfigured = !string.IsNullOrWhiteSpace(options.PythonParserDirectory), parserExists = Directory.Exists(options.PythonParserDirectory) },
             availableModels = models.Select(m => new { m.Id, m.Name, m.ModelId, m.ApiStyle, m.Enabled, m.UpdatedAt, hasKey = !string.IsNullOrWhiteSpace(m.ProtectedApiKey) }),
             modelProbes = probes, note = "仅合成接口连通性/协议测试，不表示真实邮件、OCR或模型准确率达标。" }, json));

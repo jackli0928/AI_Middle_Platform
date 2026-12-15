@@ -13,10 +13,11 @@ public static class MailOfflineAnalyzer
         var divisor = snapshot?.VolumeDivisor ?? 6000;
         var subject = MailMessageReader.Trim(mail.Subject, 1000);
         var native = MailSortingRules.Analyze(subject, MailMessageReader.Body(mail), MailMessageReader.Previews(mail), [], null, [], divisor, snapshot);
+        native = MailIntentRules.Classify(native, subject, null, null, "none");
         DateOnly? date = mail.Headers.Contains(HeaderId.Date) && mail.Date != DateTimeOffset.MinValue ? DateOnly.FromDateTime(mail.Date.Date) : null;
         var enriched = BookingInstructionRules.Enrich(native, subject, date);
         var forms = MailSortingRules.ExtractBookingForms(MailMessageReader.DirectPreviews(mail, native.Attachments));
         var resolved = BookingFormPriority.Apply(enriched, forms, divisor);
-        return (resolved, MailIntentRules.Classify(resolved, subject, null, null, "none"));
+        return (resolved, MailOrderSegmentRules.Apply(MailIntentRules.Classify(resolved, subject, null, null, "none"), divisor, snapshot));
     }
 }

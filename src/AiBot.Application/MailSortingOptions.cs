@@ -4,8 +4,11 @@ public sealed class MailSortingOptions
 {
     public int PollSeconds { get; set; } = 60;
     public int VolumeDivisor { get; set; } = 6000;
+    public int ModelTimeoutSeconds { get; set; } = 90;
+    public int ModelMaxOutputTokens { get; set; } = 8192;
     public string OllamaModel { get; set; } = "";
     public string PythonExecutable { get; set; } = "";
+    public bool EnableLegacyParser { get; set; }
     public string PythonParserDirectory { get; set; } = "";
     public string RulesSnapshot { get; set; } = "";
     public Dictionary<string, string> Routes { get; set; } = new(StringComparer.OrdinalIgnoreCase);

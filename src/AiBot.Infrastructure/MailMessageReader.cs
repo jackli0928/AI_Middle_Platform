@@ -78,7 +78,7 @@ internal static class MailMessageReader
         try
         {
             var extension = Path.GetExtension(name).ToLowerInvariant();
-            if (extension is not (".txt" or ".csv" or ".tsv" or ".xls" or ".xlsx" or ".docx" or ".pdf"))
+            if (extension is not (".txt" or ".csv" or ".tsv" or ".xls" or ".xlsx" or ".docx" or ".rtf" or ".pdf"))
                 return new(name, "", "请下载原件人工核对。");
             var data = Bytes(part);
             if (data.Length > (extension == ".pdf" ? 3 : 8) * 1024 * 1024)
@@ -88,6 +88,7 @@ internal static class MailMessageReader
             {
                 ".xls" or ".xlsx" => Excel(stream, extension),
                 ".docx" => Word(stream),
+                ".rtf" => MailRtfPreview.Read(data),
                 ".pdf" => Pdf(stream),
                 _ => ReadText(data)
             };

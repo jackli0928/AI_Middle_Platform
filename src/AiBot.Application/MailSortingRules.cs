@@ -180,7 +180,8 @@ public static partial class MailSortingRules
                 if (stops.Length > 2) Observe(fields, "transit", stops[1], source, line);
             }
             var cargo = Cargo().Match(line);
-            if (cargo.Success)
+            if (cargo.Success && !DateOnly.TryParseExact(cargo.Value.Trim(),
+                ["M/d/yyyy", "MM/dd/yyyy", "yyyy/M/d", "yyyy/MM/dd"], CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             {
                 Observe(fields, "pieces", cargo.Groups[1].Value, source, line);
                 Observe(fields, "gross", cargo.Groups[3].Value, source, line);
@@ -196,7 +197,13 @@ public static partial class MailSortingRules
         if (FindLabel(label) is not { } field) return;
         var value = input.Trim();
         if (value.Length is 0 or > 1500) return;
-        if (field.Kind is "airport" or "currency") value = value.ToUpperInvariant();
+        if (field.Kind is "airport" or "currency")
+        {
+            value = BookingInstructionRules.CanonicalValue(field.Key, value.ToUpperInvariant());
+            if (field.Kind == "airport" && Regex.Match(value, @"^(?<airport>[A-Z]{3})(?=\s+BY\b|\s*[，,])", RegexOptions.IgnoreCase) is { Success: true } airport)
+                value = airport.Groups["airport"].Value.ToUpperInvariant();
+            if (!MailValueNormalizer.IsValid(field, value)) return;
+        }
         if (field.Kind == "boolean")
         {
             value = value.ToLowerInvariant() switch
@@ -216,11 +223,8 @@ public static partial class MailSortingRules
         if (field.Key == "hs_code" && (value.Length is < 6 or > 10 || !value.All(char.IsAsciiDigit))) return;
         if (field.Kind is "positive" or "integer" or "money")
         {
-            var numeric = NumberWithUnit().Match(value);
-            if (!numeric.Success || !decimal.TryParse(numeric.Groups[1].Value, NumberStyles.AllowDecimalPoint | NumberStyles.AllowThousands,
-                CultureInfo.InvariantCulture, out var n) || n > 1_000_000_000_000 ||
-                field.Kind != "money" && n <= 0 || field.Kind == "integer" && decimal.Truncate(n) != n) return;
-            value = n.ToString("0.################", CultureInfo.InvariantCulture);
+            value = MailValueNormalizer.NormalizeField(field, value);
+            if (!MailValueNormalizer.IsValid(field, value)) return;
         }
         if (!fields.TryGetValue(field.Key, out var candidates)) fields[field.Key] = candidates = [];
         if (candidates.Count < 8 && !candidates.Any(c => c.Value.Equals(value, StringComparison.OrdinalIgnoreCase) && c.Source == source))
@@ -281,8 +285,6 @@ public static partial class MailSortingRules
     private static partial Regex BookingPhrase();
     [GeneratedRegex(@"(?<![\d./])(\d+)\s*(PCS?|CTNS?|PLTS?|PKGS?|件|箱|托)?\s*[/_]\s*(\d+(?:\.\d+)?)\s*(?:KGS?)?\s*[/_]\s*(\d+(?:\.\d+)?)\s*(?:CBM|M3|M³)?(?![\d./])", RegexOptions.IgnoreCase)]
     private static partial Regex Cargo();
-    [GeneratedRegex(@"^(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:PCS?|CTNS?|PLTS?|PKGS?|件|箱|托|KGS?|公斤|千克|CBM|M3|M³|立方米)?$", RegexOptions.IgnoreCase)]
-    private static partial Regex NumberWithUnit();
     [GeneratedRegex(@" {2,}")]
     private static partial Regex ColumnGap();
     [GeneratedRegex(@"\b(?<pieces>\d+)\s+(?:CTNS?|PCS?|PKGS?|PLTS?)\s+(?<gross>\d+(?:\.\d+)?)\s+(?<volume>\d+(?:\.\d+)?)(?![\d.])", RegexOptions.IgnoreCase)]

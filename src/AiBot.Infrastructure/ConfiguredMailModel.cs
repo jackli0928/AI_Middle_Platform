@@ -19,6 +19,8 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         多个订单时不得混合不同订单的字段。所有字段仍必须引用 sources 内当前邮件或附件的原文。
         若明确涉及多票，额外输出segments数组，每项为{"label":"票段标识","orderId":null,"fields":[字段对象]}。
         orderId只能为orderContext中已有ID或null。不能确定字段属于哪票时省略，不把同一字段值复制给所有票。
+        只输出明确业务事实，不回显输入、不输出推理解释。quote使用足以核对含义的最短原文，避免复制整段。
+        报价中的+100/300kg/Q300等重量档位不是实际计费重。进仓/交仓计划不是交货截止；须引用明确字段含义。
         """;
 
     public async Task<MailAnalysis> SuggestAsync(Guid modelId, SortedMail mail, MailAnalysis analysis,
@@ -28,6 +30,13 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         if (model is null || !model.Enabled || string.IsNullOrWhiteSpace(model.ProtectedApiKey))
             throw new InvalidMailException("所选 AI 模型已停用、缺少密钥或已删除，请重新选择。");
 
+        return await SuggestWithClientAsync(model, client, mail, analysis, fixedCategory, ct);
+    }
+
+    public static async Task<MailAnalysis> SuggestWithClientAsync(AiModelEndpoint model, IMailAiCompletionClient client,
+        SortedMail mail, MailAnalysis analysis, string? fixedCategory, CancellationToken ct)
+    {
+        var modelId = model.Id;
         var keys = analysis.Fields.Where(f => f.Key != "service" &&
                 mail.Review?.Fields.ContainsKey(f.Key) != true && mail.Review?.ClearedFields.Contains(f.Key) != true)
             .Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
@@ -43,7 +52,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         var originals = new Dictionary<string, string> { ["subject"] = mail.Subject, ["body"] = MailIntentRules.CurrentBody(analysis.Body) };
         for (var i = 0; i < analysis.Attachments.Count; i++) originals["attachment-" + i] = analysis.Attachments[i].Preview;
         analysis = analysis with { Warnings = input.Warnings, RecognitionModelId = modelId, RecognitionModelName = model.ModelId,
-            ModelConfigUpdatedAt = model.UpdatedAt, PromptVersion = "mail-v4" };
+            ModelConfigUpdatedAt = model.UpdatedAt, PromptVersion = "mail-v5" };
 
         try
         {
@@ -62,6 +71,9 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("fields", out var candidates) ||
                 candidates.ValueKind != JsonValueKind.Array) throw new JsonException();
+            if (root.TryGetProperty("_mailCompactRetry", out var compact) && compact.ValueKind == JsonValueKind.True)
+                analysis = analysis with { Warnings = analysis.Warnings.Append("完整模型输出超限，已精简重试；当前仅含部分关键字段，请核对遗漏信息。").Distinct().ToArray(),
+                    PipelineStages = analysis.PipelineStages.Append("mail-model-compact-retry").ToArray() };
 
             var category = analysis.Category;
             if (canClassify && root.TryGetProperty("classification", out var suggested) && Evidence(suggested, sources) && Evidence(suggested, originals))
@@ -79,7 +91,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 var value = Read(entry, "value");
                 var quote = Read(entry, "quote");
                 if (!keys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || value.Length is 0 or > 1500 ||
-                    !quote.Contains(value, StringComparison.Ordinal))
+                    !quote.Contains(value, StringComparison.Ordinal) || !MailModelEvidencePolicy.Allows(key, quote))
                     continue;
                 var definition = MailFieldCatalog.Fields.First(f => f.Key == key);
                 value = MailValueNormalizer.NormalizeField(definition, value);
@@ -112,7 +124,7 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                     foreach (var entry in segmentFields.EnumerateArray().Take(60))
                     {
                         var key = Read(entry, "key"); var rawValue = Read(entry, "value"); var quote = Read(entry, "quote"); var source = Read(entry, "source");
-                        if (!allowedKeys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || rawValue.Length is 0 or > 1500 || !quote.Contains(rawValue, StringComparison.Ordinal)) continue;
+                        if (!allowedKeys.Contains(key) || !Evidence(entry, sources) || !Evidence(entry, originals) || rawValue.Length is 0 or > 1500 || !quote.Contains(rawValue, StringComparison.Ordinal) || !MailModelEvidencePolicy.Allows(key, quote)) continue;
                         var definition = MailFieldCatalog.Fields.First(f => f.Key == key); var value = MailValueNormalizer.NormalizeField(definition, rawValue);
                         if (!MailValueNormalizer.IsValid(definition, value)) continue;
                         verified.Add(new(key, definition.Label, [new(value, "AI票段 · " + labels[source], quote) { RawValue = rawValue, SourceId = source,
@@ -131,7 +143,8 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
                 analysis = analysis with { Warnings = analysis.Warnings.Append("AI发现多个票段，请分别关联订单并核对，未将票段合并到邮件单组字段。").Distinct().ToArray() };
             }
             if (category != analysis.Category) outcome += "，已补充分类";
-            return analysis with { Category = category, Fields = analysis.Fields.Select(f => fields[f.Key]).ToArray(), AiSuggestions = suggestions, AiSegments = segments,
+            return analysis with { Category = category, Fields = analysis.Fields.Select(f => fields[f.Key]).ToArray(), AiSuggestions = suggestions,
+                AiSegments = segments.Count >= 2 || analysis.AiSegments.Count < 2 && segments.Count > 0 ? segments : analysis.AiSegments,
                 Classification = analysis.Classification is { } classification && canClassify ? classification with {
                     ContentCategory = category, Intents = classification.Intents.Append(category).Distinct().ToArray() } : analysis.Classification,
                 PipelineStages = analysis.PipelineStages.Append("selected-mail-model").ToArray(),
@@ -140,7 +153,9 @@ public sealed class ConfiguredMailModel(IAutomationRepository models, IMailAiCom
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is
             (AiCompletionException or JsonException or OperationCanceledException or ArgumentException or System.Security.Cryptography.CryptographicException))
         {
-            return analysis with { Engine = analysis.Engine + " · AI 调用失败或输出无效，已采用规则结果" };
+            return analysis with { Engine = analysis.Engine + " · AI 调用失败或输出无效，已采用规则结果",
+                Warnings = analysis.Warnings.Append(ex is AiCompletionException ? ex.Message : "邮件模型调用失败或输出无效，当前结果已降级为规则结果。").Distinct().ToArray(),
+                PipelineStages = analysis.PipelineStages.Append("mail-model-fallback").ToArray() };
         }
     }
 

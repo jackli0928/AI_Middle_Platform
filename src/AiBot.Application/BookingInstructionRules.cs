@@ -207,7 +207,7 @@ public static partial class BookingInstructionRules
     private const string AirRoute = @"(?<![A-Z0-9])[A-Z]{3}(?:\s*(?:[-–→]|TO)\s*[A-Z]{3}){1,3}(?![A-Z0-9])";
     private const string CarrierCode = @"(?:[A-Z][A-Z0-9]|[0-9][A-Z])";
     private const string DecimalValue = @"\d+(?:\.\d+)?";
-    private const string Delimiter = @"(?:\s*(?:[/_–-])\s*|\s+)";
+    private const string Delimiter = @"(?:\s*(?:[,，/_–-])\s*|\s+)";
     [GeneratedRegex(@"出货指令|出口指令|交接指令|客服订舱|新订舱|新托书|订舱申请|booking\s+request", RegexOptions.IgnoreCase)]
     private static partial Regex TemplateIntent();
     [GeneratedRegex(@"订舱确认|舱位确认|航班变更|取消订舱|booking\s+confirm", RegexOptions.IgnoreCase)]

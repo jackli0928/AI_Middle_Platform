@@ -26,6 +26,22 @@ if (args.Contains("--mail-environment"))
     return;
 }
 
+if (Array.IndexOf(args, "--mail-assess") is var assessIndex && assessIndex >= 0)
+{
+    if (assessIndex + 2 >= args.Length) throw new ArgumentException("请提供未标注JSONL和私有诊断输出路径。");
+    var pathIndex = Array.IndexOf(args, "--mail-path");
+    if (pathIndex >= 0 && pathIndex + 1 >= args.Length) throw new ArgumentException("请提供诊断路径。");
+    await MailAssistanceRunner.RunAsync(args[assessIndex + 1], args[assessIndex + 2], pathIndex < 0 ? "native" : args[pathIndex + 1]);
+    return;
+}
+
+if (Array.IndexOf(args, "--mail-report") is var reportIndex && reportIndex >= 0)
+{
+    if (reportIndex + 2 >= args.Length) throw new ArgumentException("请提供诊断JSONL及私有HTML输出路径。");
+    await MailDiagnosticReport.WriteAsync(args[reportIndex + 1], args[reportIndex + 2]);
+    return;
+}
+
 if (Array.IndexOf(args, "--mail-workbench") is var workbenchIndex && workbenchIndex >= 0)
 {
     if (workbenchIndex + 2 >= args.Length) throw new ArgumentException("请提供JSONL审阅包和HTML输出路径。");
@@ -54,7 +70,12 @@ if (Array.IndexOf(args, "--mail-evaluate") is var evaluationIndex && evaluationI
     if (rulesIndex >= 0 && rulesIndex + 1 >= args.Length) throw new ArgumentException("请提供邮件规则JSON路径。");
     var manifestIndex = Array.IndexOf(args, "--mail-manifest");
     if (manifestIndex >= 0 && manifestIndex + 1 >= args.Length) throw new ArgumentException("请提供冻结清单路径。");
-    await MailEvaluationRunner.RunAsync(args[evaluationIndex + 1], rulesIndex < 0 ? null : args[rulesIndex + 1], manifestIndex < 0 ? null : args[manifestIndex + 1]);
+    string? Option(string name) { var index = Array.IndexOf(args, name); if (index < 0) return null;
+        if (index + 1 >= args.Length || args[index + 1].StartsWith("--")) throw new ArgumentException("缺少参数：" + name); return args[index + 1]; }
+    var repeatText = Option("--mail-repeat") ?? "1";
+    if (!int.TryParse(repeatText, out var repeats)) throw new ArgumentException("重复次数必须为整数。");
+    await MailEvaluationRunner.RunAsync(args[evaluationIndex + 1], rulesIndex < 0 ? null : args[rulesIndex + 1], manifestIndex < 0 ? null : args[manifestIndex + 1],
+        Option("--mail-path") ?? "native", repeats, Option("--mail-originals"), args.Contains("--mail-with-context"));
     return;
 }
 
@@ -65,6 +86,7 @@ if (args.Contains("--mail-sorting"))
     await MailSortingTests.RunConfiguredModelChecksAsync(Check);
     MailSortingRegressionTests.Run(Check);
     await MailAnnotationTests.RunAsync(Check);
+    await MailPathTests.RunAsync(Check);
     if (args.Contains("--postgres")) await MailSortingRegressionTests.RunDatabaseAsync(Check);
     Console.WriteLine($"{checks} mail sorting checks passed (synthetic regression; not production accuracy).");
     return;

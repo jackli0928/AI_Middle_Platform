@@ -17,6 +17,9 @@ public sealed record MailLabeledCase(string Id, string ThreadId, string Split, s
     public IReadOnlyDictionary<string, MailLabelEvidence> Evidence { get; init; } = new Dictionary<string, MailLabelEvidence>();
     public string? SuggestedCategory { get; init; }
     public IReadOnlyDictionary<string, string> SuggestedFields { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyList<MailOrderContext> ConfirmedContext { get; init; } = [];
+    public string? ContextReviewedBy { get; init; }
+    public DateTimeOffset? ContextReviewedAt { get; init; }
 }
 
 public static class MailLabelValidation
@@ -35,6 +38,12 @@ public static class MailLabelValidation
                 throw new ArgumentException($"样本{item.Id}附件超出处理边界。");
             if (item.ExpectedFields.Any(f => !definitions.TryGetValue(f.Key, out var def) || def.Kind == "fixed" || string.IsNullOrWhiteSpace(f.Value) || f.Value.Length > 1500))
                 throw new ArgumentException($"样本{item.Id}含未知、固定或空字段；默认服务项不作为原文事实标注。");
+            if (item.ConfirmedContext is null || item.ConfirmedContext.Count > 5 || item.ConfirmedContext.Any(c => c is null ||
+                c.OrderId == Guid.Empty || c.Revision < 0 || string.IsNullOrWhiteSpace(c.Scope) || c.Scope.Length > 200 || c.Status is not ("draft" or "confirmed") || c.Fields is null || c.Fields.Count > 80 ||
+                c.Fields.Any(f => !definitions.ContainsKey(f.Key) || f.Value is null || f.Value.Value is null || f.Value.Value.Length > 1500 || f.Value.SourceMailId == Guid.Empty || f.Value.SourceRevision < 0)))
+                throw new ArgumentException($"样本{item.Id}上下文快照无效。");
+            if (item.ConfirmedContext.Count > 0 && (string.IsNullOrWhiteSpace(item.ContextReviewedBy) || item.ContextReviewedAt is null || item.ContextReviewedAt > DateTimeOffset.UtcNow.AddMinutes(5)))
+                throw new ArgumentException($"样本{item.Id}上下文需独立核对，不能把目标答案当历史输入。");
             if (!requireReview) continue;
             if (string.IsNullOrWhiteSpace(item.ReviewedBy) || item.ReviewedBy.Length > 80 || item.ReviewedAt is null || item.ReviewedAt > DateTimeOffset.UtcNow.AddMinutes(5) ||
                 item.AnnotationRevision < 1 || !item.GroupingReviewed || (item.Attachments?.Length > 0 && !item.AttachmentsReviewed))
@@ -62,7 +71,8 @@ public static class MailLabelValidation
         }
         if (cases.GroupBy(c => c.Id, StringComparer.Ordinal).Any(g => g.Count() > 1)) throw new ArgumentException("发现重复样本ID。");
         var groups = cases.SelectMany(c => new[] { (Group: "thread:" + c.ThreadId.Trim().ToUpperInvariant(), c.Split) }
-            .Concat((c.ShipmentGroupIds ?? []).Select(g => (Group: "order:" + g.Trim().ToUpperInvariant(), c.Split))));
+            .Concat((c.ShipmentGroupIds ?? []).Select(g => (Group: "order:" + g.Trim().ToUpperInvariant(), c.Split)))
+            .Concat(c.ConfirmedContext.Select(g => (Group: "context-order:" + g.OrderId, c.Split))));
         if (groups.GroupBy(g => g.Group).Any(g => g.Select(x => x.Split).Distinct().Count() > 1)) throw new ArgumentException("同线程或同订单跨数据分区，存在评测泄漏。");
     }
 }

@@ -26,6 +26,13 @@ internal static class MailAnnotationTests
             "同订单不同线程也不能跨训练和测试分区");
         Reject(() => MailLabelValidation.Validate([sample with { Attachments = [new("scan.pdf", "", "无法读取")], AttachmentsReviewed = false }], true),
             "存在附件时必须核对原件，不能将预览失败当成完整标注");
+        var context = new AiBot.Domain.MailOrderContext(Guid.NewGuid(), 1, "客户A", "draft", new Dictionary<string, AiBot.Domain.MailOrderValue> {
+            ["gross"] = new("40", Guid.NewGuid(), 1, "已确认历史", "毛重40") });
+        var contextual = sample with { ConfirmedContext = [context], ContextReviewedBy = "synthetic-reviewer", ContextReviewedAt = DateTimeOffset.UtcNow };
+        MailLabelValidation.Validate([contextual], true); check(true, "上下文对照仅接受有独立审阅记录的订单历史快照");
+        Reject(() => MailLabelValidation.Validate([contextual with { ContextReviewedBy = null }], true), "未核对的历史不能作为有上下文评测输入");
+        Reject(() => MailLabelValidation.Validate([contextual, contextual with { Id = "other-context", ThreadId = "other-thread", Split = "train", ShipmentGroupIds = ["other-group"] }], true),
+            "同一历史订单快照也不能跨评测分区泄漏");
         var interval = MailEvaluationStatistics.Wilson(1, 1)!;
         check(interval.Lower < 0.21 && interval.Upper == 1 && MailEvaluationStatistics.Wilson(0, 0) is null,
             "评测报告保留小样本置信区间，零分母不冒充满分");

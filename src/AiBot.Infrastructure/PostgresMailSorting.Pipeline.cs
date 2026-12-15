@@ -35,11 +35,12 @@ public sealed partial class PostgresMailSorting
         var subject = MailMessageReader.Trim(mime.Subject, 1000);
         var result = MailSortingRules.Analyze(subject, MailMessageReader.Body(mime), MailMessageReader.Previews(mime),
             references, category, related, snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000), snapshot);
+        result = MailIntentRules.Classify(result, subject, route, category, lockSource);
         // Historical originals bypass confirmed-value and shipment identity checks; use guarded native history instead.
         var original = legacy is null ? null : await legacy.AnalyzeAsync(raw, result, category, ct, null, snapshot,
             allowOllama: !rulesOnly && snapshot is null);
         var parsed = original is null ? result : MailParserMerge.Apply(result, original);
-        if (original is null && !string.IsNullOrWhiteSpace(options.Value.PythonExecutable)) parsed = parsed with {
+        if (legacy is not null && original is null && !string.IsNullOrWhiteSpace(options.Value.PythonExecutable)) parsed = parsed with {
             Warnings = parsed.Warnings.Append("兼容解析器不可用，已使用原生规则。").Distinct().ToArray() };
         DateOnly? mailDate = mime.Headers.Contains(HeaderId.Date) && mime.Date != DateTimeOffset.MinValue
             ? DateOnly.FromDateTime(mime.Date.Date) : null;
@@ -73,11 +74,12 @@ public sealed partial class PostgresMailSorting
             while (await reader.ReadAsync(ct)) contexts.Add(new(reader.GetGuid(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3),
                 JsonSerializer.Deserialize<Dictionary<string, MailOrderValue>>(reader.GetString(4), Json)!));
         }
-        var classified = MailIntentRules.Classify(final, subject, route, category, lockSource);
+        var classified = MailOrderSegmentRules.Apply(MailIntentRules.Classify(final, subject, route, category, lockSource),
+            snapshot?.VolumeDivisor ?? Math.Clamp(options.Value.VolumeDivisor, 1, 1_000_000), snapshot);
         return MailEvidenceIndex.Apply(classified, subject) with { RuleVersion = snapshot?.Version, OrderContext = contexts,
             Warnings = contexts.Count > 1 ? classified.Warnings.Append("已关联多个订单，AI 字段仅提供差异建议，请按票段分别核对。").Distinct().ToArray() : classified.Warnings,
-            PipelineStages = ["mime", "referenced-history", "native-rules", original is null ? "native-result" : "legacy-adapter",
-                "booking-instructions", "booking-form-priority", "content-intents", "validated-candidates"] };
+            PipelineStages = new[] { "mime", "referenced-history", "native-rules", original is null ? "native-result" : "legacy-adapter",
+                "booking-instructions", "booking-form-priority", "content-intents", "validated-candidates" }.Concat(classified.PipelineStages).Distinct().ToArray() };
     }
 
 }

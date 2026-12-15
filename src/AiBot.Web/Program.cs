@@ -55,15 +55,19 @@ builder.Services.AddScoped<IMailOrders, PostgresMailOrders>();
 builder.Services.AddScoped<IMailRevisions, PostgresMailRevisions>();
 builder.Services.AddScoped<ConfiguredMailModel>();
 builder.Services.AddHttpClient<MailOcrClient>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-builder.Services.AddHttpClient<IMailAiCompletionClient, AiCompletionClient>()
+builder.Services.AddHttpClient<IMailAiCompletionClient, MailCompletionClient>(http => http.Timeout = TimeSpan.FromSeconds(190))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<IMailboxCredentials, PostgresMailboxCredentials>();
 builder.Services.AddScoped<IMailboxSettings, PostgresMailboxSettings>();
 builder.Services.AddSingleton<MailboxPoller>();
 builder.Services.AddSingleton<LegacyMailRuleSource>();
 builder.Services.AddScoped<IMailRuleSettings, PostgresMailRuleSettings>();
-builder.Services.AddSingleton<LegacyMailAnalyzer>();
-builder.Services.AddSingleton<IMailParserAdapter>(sp => sp.GetRequiredService<LegacyMailAnalyzer>());
+// Retired by default: obsolete external paths must not affect current mail processing.
+if (builder.Configuration.GetValue<bool>("MailSorting:EnableLegacyParser"))
+{
+    builder.Services.AddSingleton<LegacyMailAnalyzer>();
+    builder.Services.AddSingleton<IMailParserAdapter>(sp => sp.GetRequiredService<LegacyMailAnalyzer>());
+}
 builder.Services.AddHttpClient<MailModelSuggestions>().ConfigurePrimaryHttpMessageHandler(
     () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHostedService<MailSortingWorker>();

@@ -14,6 +14,11 @@ public static class MailAiContextBuilder
         var sources = new Dictionary<string, string> { ["subject"] = Select(subject, 600, terms), ["body"] = Select(MailIntentRules.CurrentBody(analysis.Body), 6000, terms) };
         var labels = new Dictionary<string, string> { ["subject"] = "主题", ["body"] = "当前正文" };
         var warnings = analysis.Warnings.ToList();
+        if (System.Text.RegularExpressions.Regex.IsMatch(subject, @"^\s*(?:re|fw|fwd|回复|转发)\s*[:：]", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            sources["subject"] = "";
+            warnings.Add("回复/转发主题可能保留旧值，不作为本封AI字段事实来源；请通过已确认订单关联核对历史。");
+        }
         if (analysis.Body != MailIntentRules.CurrentBody(analysis.Body)) warnings.Add("AI 字段来源仅使用当前正文；历史引用不作为当前已确认事实。");
         var readable = analysis.Attachments.Select((a, i) => new { Attachment = a, Index = i, Score = Score(a.Preview, terms) })
             .Where(x => !string.IsNullOrWhiteSpace(x.Attachment.Preview)).OrderByDescending(x => x.Score).ThenBy(x => x.Index).Take(6).ToArray();
