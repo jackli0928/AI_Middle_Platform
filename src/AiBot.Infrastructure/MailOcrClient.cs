@@ -3,11 +3,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AiBot.Application;
 using AiBot.Domain;
+using Microsoft.Extensions.Options;
 
 namespace AiBot.Infrastructure;
 
 // Dedicated mail transport; shares endpoint configuration, never robot prompts or conversations.
-public sealed class MailOcrClient(HttpClient http, ISecretProtector secrets)
+public sealed class MailOcrClient(HttpClient http, ISecretProtector secrets, IOptions<MailSortingOptions>? options = null)
 {
     public async Task<IReadOnlyList<MailOcrRegion>> RecognizeAsync(AiModelEndpoint model, byte[] bytes, CancellationToken ct)
     {
@@ -29,13 +30,15 @@ public sealed class MailOcrClient(HttpClient http, ISecretProtector secrets)
         object media = model.ApiStyle == "responses"
             ? pdf ? (object)new { type = "input_file", filename = "attachment.pdf", file_data = data } : new { type = "input_image", image_url = data }
             : pdf ? (object)new { type = "file", file = new { filename = "attachment.pdf", file_data = data } } : new { type = "image_url", image_url = new { url = data } };
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(model.TimeoutSeconds));
+        var seconds = Math.Clamp(options?.Value.OcrTimeoutSeconds ?? 120, 5, 180);
+        var tokens = Math.Clamp(options?.Value.OcrMaxOutputTokens ?? 8192, 512, 16384);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         using var request = new HttpRequestMessage(HttpMethod.Post, model.Endpoint);
         try { request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Unprotect(model.ProtectedApiKey)); }
         catch (System.Security.Cryptography.CryptographicException) { throw new InvalidMailException("OCR模型密钥无法解密，请更新共用接口密钥。"); }
         request.Content = model.ApiStyle == "responses"
-            ? JsonContent.Create(new { model = model.ModelId, instructions = prompt, input = new[] { new { role = "user", content = new[] { media } } }, max_output_tokens = model.MaxOutputTokens, store = false })
-            : JsonContent.Create(new { model = model.ModelId, messages = new object[] { new { role = "system", content = prompt }, new { role = "user", content = new[] { media } } }, max_tokens = model.MaxOutputTokens, stream = false });
+            ? JsonContent.Create(new { model = model.ModelId, instructions = prompt, input = new[] { new { role = "user", content = new[] { media } } }, max_output_tokens = tokens, store = false })
+            : JsonContent.Create(new { model = model.ModelId, messages = new object[] { new { role = "system", content = prompt }, new { role = "user", content = new[] { media } } }, max_tokens = tokens, stream = false });
         try
         {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);

@@ -244,6 +244,20 @@ public sealed class MailSortingController(IMailSorting sorting, IMailboxCredenti
             ? File(part.Data, "application/octet-stream", part.Name) : NotFound();
     }
 
+    [HttpPost]
+    public async Task<IActionResult> OcrSuggestions(Guid id, int revision, Guid resultId, bool originalChecked, CancellationToken ct)
+    {
+        if (!database.Ready) return StatusCode(503);
+        if (!ModelState.IsValid || sorting is not IMailOcr ocr) return BadRequest();
+        try {
+            if (!await ocr.SuggestFromOcrAsync(id, revision, resultId, originalChecked, Actor, ct)) return Changed(id);
+            TempData["Success"] = "OCR字段建议已生成，请核对后确认；未自动更新订单。";
+        }
+        catch (InvalidMailException ex) { TempData["Error"] = ex.Message; }
+        catch (AiCompletionException ex) { TempData["Error"] = ex.Message; }
+        return RedirectToAction(nameof(Details), new { id });
+    }
+
     [HttpGet]
     public async Task<IActionResult> Mailboxes(CancellationToken ct)
     {

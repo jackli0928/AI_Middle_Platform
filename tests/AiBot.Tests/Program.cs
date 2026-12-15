@@ -15,6 +15,17 @@ public static class TestRunner
 public static async Task Main(string[] args)
 {
 var checks = 0;
+foreach (var command in new[] { "--mail-ocr-probe", "--mail-release-prepare", "--mail-release-apply" })
+{
+    var position = Array.IndexOf(args, command); if (position < 0) continue;
+    if (position + 1 >= args.Length) throw new ArgumentException("请提供私有工作目录。");
+    if (command == "--mail-ocr-probe") await MailReleaseRunner.ProbeOcrAsync(args[position + 1]);
+    else if (command == "--mail-release-prepare") await MailReleaseRunner.PrepareAsync(args[position + 1]);
+    else { var probeIndex = Array.IndexOf(args, "--validated-ocr");
+        if (probeIndex >= 0 && probeIndex + 1 >= args.Length) throw new ArgumentException("请提供OCR探测报告。");
+        await MailReleaseRunner.ApplyAsync(args[position + 1], probeIndex < 0 ? null : args[probeIndex + 1]); }
+    return;
+}
 void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); Console.WriteLine("PASS: " + message); checks++; }
 async Task Reject(Func<Task> action, string message)
 { try { await action(); } catch (ArgumentException) { Check(true, message); return; } throw new Exception("FAIL: " + message); }

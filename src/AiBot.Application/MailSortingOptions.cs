@@ -6,6 +6,8 @@ public sealed class MailSortingOptions
     public int VolumeDivisor { get; set; } = 6000;
     public int ModelTimeoutSeconds { get; set; } = 90;
     public int ModelMaxOutputTokens { get; set; } = 8192;
+    public int OcrTimeoutSeconds { get; set; } = 120;
+    public int OcrMaxOutputTokens { get; set; } = 8192;
     public string OllamaModel { get; set; } = "";
     public string PythonExecutable { get; set; } = "";
     public bool EnableLegacyParser { get; set; }

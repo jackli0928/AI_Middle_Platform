@@ -7,4 +7,5 @@ public interface IMailOcr
 {
     Task<MailOcrResult> RecognizeAttachmentAsync(Guid mailId, int revision, int attachmentIndex, string actor, CancellationToken ct);
     Task<IReadOnlyList<MailOcrResult>> OcrResultsAsync(Guid mailId, CancellationToken ct);
+    Task<bool> SuggestFromOcrAsync(Guid mailId, int revision, Guid resultId, bool originalChecked, string actor, CancellationToken ct);
 }

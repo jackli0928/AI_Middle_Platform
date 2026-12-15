@@ -34,6 +34,7 @@ internal static class MailSortingRegressionTests
             await MailOrderTests.RunDatabaseAsync(db, options, check);
             await MailJobTests.RunAsync(db, options, check);
             await MailAdvancedTests.RunAsync(db, check);
+            await MailPollerTests.RunAsync(options, check);
             await using var revisions = new NpgsqlCommand("SELECT count(*) FROM ai_bot.mail_sorting_revision", (NpgsqlConnection)db.Database.GetDbConnection());
             await db.Database.OpenConnectionAsync();
             check((long)(await revisions.ExecuteScalarAsync())! > 0, "邮件操作在同一事务保存可追溯版本快照");

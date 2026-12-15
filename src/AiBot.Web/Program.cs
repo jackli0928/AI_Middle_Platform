@@ -54,7 +54,7 @@ builder.Services.AddScoped<IMailAnalysisJobs>(sp => sp.GetRequiredService<Postgr
 builder.Services.AddScoped<IMailOrders, PostgresMailOrders>();
 builder.Services.AddScoped<IMailRevisions, PostgresMailRevisions>();
 builder.Services.AddScoped<ConfiguredMailModel>();
-builder.Services.AddHttpClient<MailOcrClient>().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<MailOcrClient>(http => http.Timeout = TimeSpan.FromSeconds(190)).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<IMailAiCompletionClient, MailCompletionClient>(http => http.Timeout = TimeSpan.FromSeconds(190))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<IMailboxCredentials, PostgresMailboxCredentials>();

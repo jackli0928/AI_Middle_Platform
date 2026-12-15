@@ -120,8 +120,9 @@ internal static class MailAdvancedTests
         var model = new AiModelEndpoint(); model.Update("ocr", "test", "https://example.invalid/ocr", "ocr", "chat", secrets.Protect("fake-key"), true, 5, 1024);
         var repo = new MemoryAutomationRepository(new MemoryRepository()); repo.Add(model);
         var handler = new OcrHandler(); using var http = new HttpClient(handler); var ocr = new MailOcrClient(http, secrets);
-        var rules = new Rules(MailRuleSnapshot.BuiltIn(6000) with { OcrModelId = model.Id });
-        var sorting = new PostgresMailSorting(db, opts, local, ruleSettings: rules, ocrClient: ocr, models: repo);
+        var rules = new Rules(MailRuleSnapshot.BuiltIn(6000) with { OcrModelId = model.Id, RecognitionModelId = model.Id });
+        var sorting = new PostgresMailSorting(db, opts, local, ruleSettings: rules, ocrClient: ocr, models: repo,
+            configuredModel: new ConfiguredMailModel(repo, new OcrFieldAi()));
         using var message = new MimeMessage(); message.From.Add(MailboxAddress.Parse("test@example.invalid")); message.To.Add(MailboxAddress.Parse("test@example.invalid"));
         message.Subject = "订舱申请"; message.MessageId = Guid.NewGuid() + "@example.invalid";
         var image = new MimePart("image", "jpeg") { FileName = "test.jpg", ContentDisposition = new ContentDisposition("attachment"), ContentTransferEncoding = ContentEncoding.Base64,
@@ -142,6 +143,18 @@ internal static class MailAdvancedTests
         handler.Output = "{\"regions\":[{\"page\":2,\"text\":\"bad\",\"box\":null,\"handwritten\":false}]}";
         var invalid = false; try { await sorting.RecognizeAttachmentAsync(id, 0, 0, "test", default); } catch (AiCompletionException) { invalid = true; }
         check(invalid && (await sorting.OcrResultsAsync(id, default)).Count == 1, "OCR越界页码拒绝入库，不污染已有结果");
+        handler.Output = "{\"regions\":[{\"page\":1,\"text\":\"客户：合成OCR客户\",\"box\":null,\"handwritten\":false}]}";
+        var verified = await sorting.RecognizeAttachmentAsync(id, 0, 0, "reviewer", default);
+        var unverifiedRejected = false;
+        try { await sorting.SuggestFromOcrAsync(id, 0, verified.Id, false, "reviewer", default); } catch (InvalidMailException) { unverifiedRejected = true; }
+        check(unverifiedRejected, "OCR未经原件核对不能进入字段建议链");
+        check(await sorting.SuggestFromOcrAsync(id, 0, verified.Id, true, "reviewer", default) &&
+            (await sorting.FindAsync(id, default))!.Analysis.Fields.Single(f => f.Key == "customer").HasConflict &&
+            !MailEffectiveFields.Resolve((await sorting.FindAsync(id, default))!.Analysis, null).ContainsKey("customer"),
+            "已核对OCR可生成带来源的字段候选，但仍需字段复核，不自动应用到订单");
+        var staleRejected = false;
+        try { await sorting.SuggestFromOcrAsync(id, 1, verified.Id, true, "reviewer", default); } catch (InvalidMailException) { staleRejected = true; }
+        check(staleRejected, "OCR来源版本过期不能在新版本继续使用");
         var mail = (await sorting.FindAsync(id, default))!;
         await sorting.ReviewAsync(mail, new("request", new() { ["gross"] = "42", ["customer"] = "人工另行补充的客户" }, true), "reviewer", default);
         var review = (await sorting.TrainingReviewCasesAsync(default)).Single(r => r.Id == id.ToString("N"));
@@ -153,6 +166,12 @@ internal static class MailAdvancedTests
     {
         public Task<MailRuleSettings> ReadAsync(CancellationToken ct) => Task.FromResult(new MailRuleSettings(snapshot, 1));
         public Task<bool> SaveAsync(MailRuleSnapshot s, int expectedRevision, CancellationToken ct) => Task.FromResult(false);
+    }
+    private sealed class OcrFieldAi : IMailAiCompletionClient
+    {
+        public Task<string> CompleteMailAsync(AiModelEndpoint model, string prompt, string data, CancellationToken ct) => Task.FromResult("""
+            {"fields":[{"key":"customer","value":"合成OCR客户","source":"attachment-0","quote":"客户：合成OCR客户"}]}
+            """);
     }
     private sealed class FakeMailAi : IMailAiCompletionClient
     {

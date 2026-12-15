@@ -31,6 +31,10 @@
         <section class="panel mail-panel"><div class="mail-body"><h2>OCR待人工核对</h2>
         <p>来源邮件版本 @result.MailRevision · 模型 @result.ModelId · <a asp-action="Attachment" asp-route-id="@mail.Id" asp-route-index="@result.AttachmentIndex">核对附件原件</a>。OCR可能误读手写或编号，不自动填入字段。</p>
         @foreach (var region in result.Regions) { <p>页 @region.Page · @(region.Handwritten ? "手写待确认" : "识别文字") · 区域 @(region.Box is null ? "未定位" : string.Join(",", region.Box))</p><pre class="mail-text">@region.Text</pre> }
+        @if (result.MailRevision == mail.Revision) {
+            <form asp-action="OcrSuggestions" method="post"><input type="hidden" name="id" value="@mail.Id" /><input type="hidden" name="revision" value="@mail.Revision" /><input type="hidden" name="resultId" value="@result.Id" />
+            <label><input type="checkbox" name="originalChecked" value="true" required /> 我已逐页核对转录文字与原件（包括手写及编号）</label><button class="button secondary">发送已核对文字给邮件模型，生成字段建议</button></form>
+        }
         </div></section>
     }
     @if (mail.Review?.RestoredFromRevision is { } restored) { <p role="status">当前复核草稿取自历史版本 @restored，请核对后保存。</p> }

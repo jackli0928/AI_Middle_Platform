@@ -11,7 +11,13 @@ using Npgsql;
 
 namespace AiBot.Infrastructure;
 
-public sealed class MailboxPoller(IServiceScopeFactory scopes, ISecretProtector secrets, ILogger<MailboxPoller> logger)
+public interface IMailboxClientFactory
+{
+    ImapClient Imap();
+    Pop3Client Pop3();
+}
+
+public sealed class MailboxPoller(IServiceScopeFactory scopes, ISecretProtector secrets, ILogger<MailboxPoller> logger, IMailboxClientFactory? clients = null)
 {
     private const int BatchSize = 40;
 
@@ -54,7 +60,7 @@ public sealed class MailboxPoller(IServiceScopeFactory scopes, ISecretProtector 
     private async Task PollImapAsync(NpgsqlConnection db, string key, SortingMailbox account,
         string source, string password, CancellationToken ct)
     {
-        using var client = new ImapClient { Timeout = 20_000 };
+        using var client = clients?.Imap() ?? new ImapClient { Timeout = 20_000 };
         await client.ConnectAsync(account.Host, account.Port > 0 ? account.Port : 993, SecureSocketOptions.SslOnConnect, ct);
         await client.AuthenticateAsync(account.Username, password, ct);
         var folder = account.Folder.Equals("INBOX", StringComparison.OrdinalIgnoreCase)
@@ -114,7 +120,7 @@ public sealed class MailboxPoller(IServiceScopeFactory scopes, ISecretProtector 
     private async Task PollPopAsync(NpgsqlConnection db, string key, SortingMailbox account,
         string source, string password, CancellationToken ct)
     {
-        using var client = new Pop3Client { Timeout = 20_000 };
+        using var client = clients?.Pop3() ?? new Pop3Client { Timeout = 20_000 };
         await client.ConnectAsync(account.Host, account.Port > 0 ? account.Port : 995, SecureSocketOptions.SslOnConnect, ct);
         await client.AuthenticateAsync(account.Username, password, ct);
         if (!client.SupportsUids) throw new NotSupportedException("POP3 UIDL is required.");
