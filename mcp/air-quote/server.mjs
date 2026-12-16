@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 import { customerCargoRequirement, interpretRemarks, remarkApplicability,
   visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
+import { parseTransferRemarks, matchesTransferFilter, TRANSFER_TAGS, TRANSFER_CARGOS } from './transferRemarks.mjs';
 
 const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
 const noQuotes = { status: 'no_quotes', customerReply: '运价系统未匹配到运价，请咨询航线获取价格，谢谢！', quotes: [] };
@@ -78,6 +79,12 @@ const filterTool = {
         includeOrigins: { type: 'array', items: { type: 'string' } },
         includeDestinations: { type: 'array', items: { type: 'string' } },
         includeRoutes: { type: 'array', items: { type: 'string' } },
+        transferCategories: { type: 'array', items: { enum: TRANSFER_TAGS },
+          description: '按中转备注类别筛选：ROUTE中转路径、CARGO货型条件、FEE操作文件费、SURCHARGE条件加价、RESTRICTION收货限制、NOTICE时效提示。' },
+        transferCargos: { type: 'array', items: { enum: TRANSFER_CARGOS },
+          description: '按中转备注涉及的货型筛选，如带电、锂电、电子烟、危险品。' },
+        transferKeywords: { type: 'array', items: { type: 'string' },
+          description: '按中转备注原文关键字筛选，如"不收电子烟""610元/票"。' },
         lowestOnly: { type: 'boolean' },
         plan_limit: { type: 'integer', minimum: 0, maximum: 100,
           description: '每个起运地展示的方案数量；0=全部，1=最低价，N=前N个，缺省=3。' } },
@@ -412,7 +419,8 @@ function filterByCurrency(quotes, currency) {
 function validateSnapshotFilter(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !['includeAirlines', 'excludeAirlines', 'includeOrigins',
-      'includeDestinations', 'includeRoutes', 'lowestOnly', 'plan_limit'].includes(key)))
+      'includeDestinations', 'includeRoutes', 'transferCategories', 'transferCargos',
+      'transferKeywords', 'lowestOnly', 'plan_limit'].includes(key)))
     throw new Error('原始报价筛选条件无效。');
   if (value.plan_limit != null && (!Number.isInteger(value.plan_limit)
     || value.plan_limit < 0 || value.plan_limit > 100))
@@ -429,6 +437,16 @@ function validateSnapshotFilter(value) {
   const includeOrigins = codes('includeOrigins', /^[A-Za-z]{3}$/);
   const includeDestinations = codes('includeDestinations', /^[A-Za-z]{3}$/);
   const includeRoutes = codes('includeRoutes', /^[A-Za-z]{3}(?:-[A-Za-z]{3}){1,7}$/);
+  const transferList = (key, allowed) => {
+    const list = value[key] ?? [];
+    if (!Array.isArray(list) || list.length > 20 || list.some(item =>
+      typeof item !== 'string' || item.length > 40 || (allowed && !allowed.includes(item))))
+      throw new Error('中转备注筛选条件无效。');
+    return [...new Set(list)];
+  };
+  const transferCategories = transferList('transferCategories', TRANSFER_TAGS);
+  const transferCargos = transferList('transferCargos', TRANSFER_CARGOS);
+  const transferKeywords = transferList('transferKeywords', null);
   if (includeAirlines.some(code => excludeAirlines.includes(code))
     || value.lowestOnly != null && typeof value.lowestOnly !== 'boolean')
     throw new Error('原始报价筛选条件冲突。');
@@ -436,7 +454,7 @@ function validateSnapshotFilter(value) {
   // lowestOnly is the legacy alias for a single plan; explicit plan_limit wins.
   const planLimit = value.plan_limit != null ? value.plan_limit : (lowestOnly ? 1 : 3);
   return { includeAirlines, excludeAirlines, includeOrigins, includeDestinations,
-    includeRoutes, lowestOnly, planLimit };
+    includeRoutes, transferCategories, transferCargos, transferKeywords, lowestOnly, planLimit };
 }
 
 function filterSnapshotQuotes(quotes, filter) {
@@ -445,11 +463,17 @@ function filterSnapshotQuotes(quotes, filter) {
     const carrier = displayText(quote?.company_code).toUpperCase();
     const route = displayText(quote?.line).toUpperCase().replace(/\s*(?:->|[–—→-])\s*/gu, '-');
     const stops = route.split('-');
-    return (!filter.includeAirlines.length || filter.includeAirlines.includes(carrier))
-      && !filter.excludeAirlines.includes(carrier)
-      && (!filter.includeOrigins.length || filter.includeOrigins.includes(stops[0]))
-      && (!filter.includeDestinations.length || filter.includeDestinations.includes(stops.at(-1)))
-      && (!filter.includeRoutes.length || filter.includeRoutes.includes(route));
+    if ((filter.includeAirlines.length && !filter.includeAirlines.includes(carrier))
+      || filter.excludeAirlines.includes(carrier)
+      || (filter.includeOrigins.length && !filter.includeOrigins.includes(stops[0]))
+      || (filter.includeDestinations.length && !filter.includeDestinations.includes(stops.at(-1)))
+      || (filter.includeRoutes.length && !filter.includeRoutes.includes(route))) return false;
+    if (filter.transferCategories.length || filter.transferCargos.length || filter.transferKeywords.length) {
+      const parsed = parseTransferRemarks(quote?.tran_remarks);
+      if (!matchesTransferFilter(parsed, { categories: filter.transferCategories,
+        cargos: filter.transferCargos, keywords: filter.transferKeywords })) return false;
+    }
+    return true;
   });
 }
 
@@ -566,11 +590,16 @@ function formatPlan({ label, rows }, index) {
   const firstKey = remarkKey(rows[0]?.remark);
   const sharedRemark = firstKey && rows.every(row => remarkKey(row.remark) === firstKey)
     ? rows[0].remark : '';
-  const heading = [label, schedule, expiry, sharedRemark && `备注：${sharedRemark}`].filter(Boolean).join('　');
+  const firstTransferKey = remarkKey(rows[0]?.transferRemark);
+  const sharedTransfer = firstTransferKey && rows.every(row => remarkKey(row.transferRemark) === firstTransferKey)
+    ? rows[0].transferRemark : '';
+  const heading = [label, schedule, expiry, sharedRemark && `备注：${sharedRemark}`,
+    sharedTransfer && `中转备注：${sharedTransfer}`].filter(Boolean).join('　');
   const title = `**方案 ${index + 1}｜${heading}**`;
   const showEffectiveTimes = new Set(rows.map(row => row.effectiveAt)).size > 1;
-  const details = rows.map(({ text, effectiveAt, remark }) => [text,
+  const details = rows.map(({ text, effectiveAt, remark, transferRemark }) => [text,
     !sharedRemark && remark ? `备注：${remark}` : '',
+    !sharedTransfer && transferRemark ? `中转备注：${transferRemark}` : '',
     showEffectiveTimes && effectiveAt ? `生效时间 ${effectiveAt}` : ''].filter(Boolean).join('　'));
   return [title, ...details].join('  \n');
 }
@@ -616,6 +645,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
     plan.rows.push({
       text: formatQuoteLine(quote, displayedPrice.text),
       remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
+      transferRemark: parseTransferRemarks(quote?.tran_remarks).cleaned,
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),
       expiry: quoteExpiryDate(quote, fallbackExpiryDate),

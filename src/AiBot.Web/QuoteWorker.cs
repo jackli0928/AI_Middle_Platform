@@ -754,6 +754,9 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                         includeOrigins = selection.IncludeOrigins,
                         includeDestinations = selection.IncludeDestinations,
                         includeRoutes = selection.IncludeRoutes,
+                        transferCategories = selection.TransferCategories,
+                        transferCargos = selection.TransferCargos,
+                        transferKeywords = selection.TransferKeywords,
                         lowestOnly = selection.LowestOnly,
                         plan_limit = selection.PlanLimit };
                     if (selection.BaseRateOnly) localCall["base_rate_only"] = true;
@@ -900,7 +903,8 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                         + "\"excludeAirlines\":[],\"includeOrigins\":[],\"includeDestinations\":[],\"includeRoutes\":[],"
                         + "\"lowestOnly\":false,\"lowestEvidence\":\"\","
                         + "\"baseRateOnly\":false,\"baseRateEvidence\":\"\","
-                        + "\"plan_limit\":null,\"planLimitEvidence\":\"\",\"ambiguity\":\"\"}。"
+                        + "\"plan_limit\":null,\"planLimitEvidence\":\"\",\"ambiguity\":\"\","
+                        + "\"transferCategories\":[],\"transferCargos\":[],\"transferKeywords\":[]}。"
                         + "只取当前消息明确提出的航司二字码、排除航司、起运机场、目的机场、完整航程、最低价方案、仅看基础参考运价或方案数量。"
                         + "客户要求展示 N 个方案时填 \"plan_limit\":N（1–100），要求全部展示时填 0；未提数量时填 null。"
                         + "planLimitEvidence 必须是当前消息中表示数量的原文片段（如「5个方案」「全部展示」）；没有原文依据不得填写数字。"
@@ -908,6 +912,7 @@ public sealed class QuoteWorker(IServiceScopeFactory scopes, WeComGateway gatewa
                         + "客户用中文城市名表示起运地或目的地时，须展开为该城市全部机场码并逐条填入：上海=PVG和SHA、广深= SZX和CAN、深圳=SZX、广州=CAN、北京=PEK和PKX、重庆=CKG；有多个机场就填多个，不要只填一个，也不要追问客户选哪个。"
                         + "'需要/只要/给我X起运的价格 或 X出发的报价'表示只看该起运地的已返回报价，X 填入 includeOrigins，这是本地筛选不是新询价；不能据此要求客户补件重体或重新查询。"
                         + "明确提到的中文航司名可映射为已知二字码，每个条件的 evidence 必须是原文片段。"
+                        + "客户按中转备注筛选已返回报价时：transferCategories 填类别标签（ROUTE中转路径/CARGO货型条件/FEE操作文件费/SURCHARGE条件加价/RESTRICTION收货限制/NOTICE时效提示），transferCargos 填当前消息提到的货型（带电、锂电、电子烟、危险品等），transferKeywords 填当前消息中关于中转备注的原文关键词（如「不收电子烟」「610元/票」）。三维度内为或、维度间为与；只填当前消息明确提到的，未提则留空数组。中转备注筛选只保留展示方案，不影响货物能否承运的判定。"
                         + "最低价和基础参考价含义不同；只说‘底价’且无法确定时在 ambiguity 写明需确认的问题，不猜。"
                         + "未要求这些条件时返回空数组和 false。不要回答，不要请求新报价，不要从展示文本反推价格。",
                         message.Content, deadline.Token);

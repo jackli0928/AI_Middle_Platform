@@ -20,7 +20,8 @@
 <details class="quote-price-group"><summary>@group.Station<span>@group.Rows.Count 条报价</span></summary>
 <div class="quote-price-list">@foreach (var row in group.Rows) {
 <div class="quote-price-row"><div class="quote-price-line"><strong>@row.Carrier</strong><span class="quote-route">@row.Route</span>@if (row.Grade.Length > 0) { <span>@row.Grade</span> }@if (row.Density.Length > 0) { <span>@row.Density</span> }<span class="quote-price @(row.OnRequest ? "on-request" : "")">@row.Price</span></div>
-@if (row.Remarks.Length > 0) { <div class="quote-remark">@row.Remarks</div> }</div>
+@if (row.Remarks.Length > 0) { <div class="quote-remark">@row.Remarks</div> }
+@if (row.TransferRemarks.Length > 0) { <div class="quote-remark quote-transfer-remark"><span class="quote-remark-label">中转备注：</span>@row.TransferRemarks</div> }</div>
 }</div></details>
 }</div></section>
 }

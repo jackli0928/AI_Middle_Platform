@@ -1,10 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AiBot.Web.Models;
 
 public sealed record QuotePriceRow(string Carrier, string Route, string Grade, string Density,
-    string Price, double SortPrice, string Remarks, string EffectiveAt, bool OnRequest);
+    string Price, double SortPrice, string Remarks, string EffectiveAt, bool OnRequest, string TransferRemarks);
 
 public sealed record QuotePriceGroup(string Station, IReadOnlyList<QuotePriceRow> Rows);
 
@@ -107,7 +108,8 @@ public static class QuotePriceDisplay
         if (qualifiers.Length > 0) price += $"   {qualifiers}";
 
         return new QuotePriceRow(carrier, route, Text(quote, "weight_grade"), Text(quote, "density"),
-            price, sortPrice, Text(quote, "fees_remarks"), Text(quote, "effect_time"), onRequest);
+            price, sortPrice, Text(quote, "fees_remarks"), Text(quote, "effect_time"), onRequest,
+            CleanTransferRemarks(Text(quote, "tran_remarks")));
     }
 
     private static string Station(string line)
@@ -116,6 +118,13 @@ public static class QuotePriceDisplay
             .FirstOrDefault()?.Trim().ToUpperInvariant() ?? "";
         return code.Length == 3 && code.All(char.IsAsciiLetter) ? code : "—";
     }
+
+    // tran_remarks carries a trailing literal "null" from upstream; strip it so
+    // the detail view matches the MCP reply. Independent of fees_remarks parsing.
+    private static string CleanTransferRemarks(string raw) =>
+        Regex.IsMatch(raw, @"(?:null|undefined)\s*$", RegexOptions.IgnoreCase)
+            ? Regex.Replace(raw, @"(?:null|undefined)\s*$", "", RegexOptions.IgnoreCase).Trim()
+            : raw;
 
     private static string Text(JsonElement element, string name)
     {

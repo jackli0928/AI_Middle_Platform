@@ -6,12 +6,17 @@ namespace AiBot.Application;
 public sealed record SavedQuoteSelection(
     IReadOnlyList<string> IncludeAirlines, IReadOnlyList<string> ExcludeAirlines,
     IReadOnlyList<string> IncludeOrigins, IReadOnlyList<string> IncludeDestinations,
-    IReadOnlyList<string> IncludeRoutes, bool LowestOnly, bool BaseRateOnly, int? PlanLimit, string Ambiguity)
+    IReadOnlyList<string> IncludeRoutes, bool LowestOnly, bool BaseRateOnly, int? PlanLimit, string Ambiguity,
+    IReadOnlyList<string> TransferCategories, IReadOnlyList<string> TransferCargos,
+    IReadOnlyList<string> TransferKeywords)
 {
-    // PlanLimit: null = not specified (MCP default 3), 0 = all plans, >0 = explicit count.
+    // Transfer* are the three dimensions of the independent tran_remarks filter
+    // (category / cargo / keyword). They never affect cargo applicability — they
+    // only select which displayed plans are kept, mirroring the MCP snapshot filter.
     public bool Active => IncludeAirlines.Count > 0 || ExcludeAirlines.Count > 0
         || IncludeOrigins.Count > 0 || IncludeDestinations.Count > 0 || IncludeRoutes.Count > 0
-        || LowestOnly || BaseRateOnly || PlanLimit.HasValue;
+        || LowestOnly || BaseRateOnly || PlanLimit.HasValue
+        || TransferCategories.Count > 0 || TransferCargos.Count > 0 || TransferKeywords.Count > 0;
 
     // Deterministic backstop: when the customer names a city as origin (e.g. 上海起运的价格),
     // expand it to all its airports and merge into includeOrigins so the local filter does not
@@ -30,7 +35,7 @@ public sealed record SavedQuoteSelection(
 
     public static SavedQuoteSelection FromOriginsInMessage(string message)
     {
-        var empty = new SavedQuoteSelection([], [], [], [], [], false, false, null, "");
+        var empty = new SavedQuoteSelection([], [], [], [], [], false, false, null, "", [], [], []);
         return empty.WithOriginsFromMessage(message);
     }
 
@@ -145,9 +150,34 @@ public sealed record SavedQuoteSelection(
             return count;
         }
         var planLimit = ReadPlanLimit();
+        IReadOnlyList<string> ReadTransferStrings(string field, string[]? allowed, bool requireMessageEvidence)
+        {
+            if (!root.TryGetProperty(field, out var items)) return [];
+            if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 20)
+                throw new JsonException("中转备注筛选格式无效。");
+            var values = new List<string>();
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String
+                    || item.GetString() is not { Length: > 0 and <= 40 } text
+                    || (allowed is not null && !allowed.Contains(text))
+                    || (requireMessageEvidence && !message.Contains(text, StringComparison.OrdinalIgnoreCase)))
+                    throw new JsonException("中转备注筛选缺少当前消息依据。");
+                if (!values.Contains(text, StringComparer.Ordinal)) values.Add(text);
+            }
+            return values;
+        }
+        string[] categories = ["ROUTE", "CARGO", "FEE", "SURCHARGE", "RESTRICTION", "NOTICE"];
+        string[] cargos = ["锂电", "带电", "电池", "危险品", "电子烟", "普货", "温控", "冷藏", "液体", "粉末", "磁性"];
+        // Categories are system enum labels (英文标签), never present in a Chinese message.
+        // Cargos and keywords must be backed by the current message原文.
+        var transferCategories = ReadTransferStrings("transferCategories", categories, false);
+        var transferCargos = ReadTransferStrings("transferCargos", cargos, true);
+        var transferKeywords = ReadTransferStrings("transferKeywords", null, true);
         var ambiguity = root.TryGetProperty("ambiguity", out var unclear) && unclear.ValueKind == JsonValueKind.String
             ? unclear.GetString() ?? "" : "";
         if (ambiguity.Length > 120) throw new JsonException("筛选歧义格式无效。");
-        return new(include, exclude, origins, destinations, routes, lowest, baseRate, planLimit, ambiguity);
+        return new(include, exclude, origins, destinations, routes, lowest, baseRate, planLimit, ambiguity,
+            transferCategories, transferCargos, transferKeywords);
     }
 }

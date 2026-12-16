@@ -367,6 +367,37 @@ internal static class AutomationTests
         check(routeSelection.Active && routeSelection.IncludeDestinations.SequenceEqual(["FRA"])
             && routeSelection.IncludeRoutes.SequenceEqual(["PVG-LEJ-FRA"]),
             "目的地和完整航程筛选只接受当前消息中的证据");
+        var transferSelection = SavedQuoteSelection.Parse(
+            "{\"includeAirlines\":[],\"excludeAirlines\":[],\"includeOrigins\":[],\"includeDestinations\":[],\"includeRoutes\":[],\"lowestOnly\":false,\"baseRateOnly\":false,\"transferCategories\":[\"RESTRICTION\",\"FEE\"],\"transferCargos\":[\"锂电\"],\"transferKeywords\":[\"不收电子烟\"]}",
+            "只看有收货限制和费用、涉及锂电、备注写不收电子烟的方案");
+        check(transferSelection.Active
+            && transferSelection.TransferCategories.SequenceEqual(["RESTRICTION", "FEE"])
+            && transferSelection.TransferCargos.SequenceEqual(["锂电"])
+            && transferSelection.TransferKeywords.SequenceEqual(["不收电子烟"]),
+            "中转备注三维筛选：类别用系统标签、货型和关键字需当前消息原文依据");
+        try
+        {
+            SavedQuoteSelection.Parse(
+                "{\"includeAirlines\":[],\"excludeAirlines\":[],\"includeOrigins\":[],\"includeDestinations\":[],\"includeRoutes\":[],\"lowestOnly\":false,\"baseRateOnly\":false,\"transferCategories\":[\"NOT_A_TAG\"]}",
+                "只看中转备注");
+            check(false, "不得接受未知中转备注类别标签");
+        }
+        catch (JsonException) { check(true, "未知中转备注类别标签被拒绝"); }
+        try
+        {
+            SavedQuoteSelection.Parse(
+                "{\"includeAirlines\":[],\"excludeAirlines\":[],\"includeOrigins\":[],\"includeDestinations\":[],\"includeRoutes\":[],\"lowestOnly\":false,\"baseRateOnly\":false,\"transferKeywords\":[\"不存在的关键字\"]}",
+                "只看中转备注");
+            check(false, "不得接受消息中不存在的关键字");
+        }
+        catch (JsonException) { check(true, "无消息原文依据的中转备注关键字被拒绝"); }
+        var displayGroups = AiBot.Web.Models.QuotePriceDisplay.FromDataJson([
+            "[{\"request\":{\"gross_weight\":1000,\"volume\":6},\"response\":{\"quotes\":[{\"company_code\":\"CZ\",\"line\":\"CAN-PKX-LHR-MST\",\"price\":\"34.79\",\"price_unit\":\"CNY/KG\",\"fees_remarks\":\"不分泡\",\"tran_remarks\":\"含锂电池货物收取610元/票检查费用null\"}]}}]"
+        ]);
+        check(displayGroups.Count == 1 && displayGroups[0].Rows.Count == 1
+            && displayGroups[0].Rows[0].TransferRemarks == "含锂电池货物收取610元/票检查费用"
+            && !displayGroups[0].Rows[0].TransferRemarks.Contains("null"),
+            "消息详情读取中转备注并清除上游尾部 null");
         const string ambiguousWeightInquiry = "深圳或广州到新加坡，3托盘，600-750KG左右，5.63cbm，按当前价格查询";
         var ambiguousWeightFields = QuoteInquiryParser.Parse(ambiguousWeightInquiry);
         check(QuoteIntent.IsExecutionRequest(ambiguousWeightInquiry)
@@ -627,12 +658,15 @@ internal static class AutomationTests
             && naturalStep.State.Fields["destination"] == "SIN"
             && naturalStep.State.Fields["origin"] == "SZX,CAN",
             "自然语言方案询价含重量区间时进入报价草稿并只确认毛重");
+        // Use a date relative to today so this regression does not rot over time.
+        var readyDay = QuoteDeliveryDateResolver.Today.AddDays(1);
+        var readyFollowupText = $"{readyDay.Month}月{readyDay.Day}日提货,只要机场到机场价格";
         var naturalFollowup = QuoteDialogue.Apply(naturalStep.State,
-            "12月11日提货,只要机场到机场价格", new Dictionary<string, object>());
-        check(ConversationRoute.IsQuoteFollowup("12月11日提货,只要机场到机场价格")
+            readyFollowupText, new Dictionary<string, object>());
+        check(ConversationRoute.IsQuoteFollowup(readyFollowupText)
             && !naturalFollowup.Ready && naturalFollowup.Question!.Contains("总毛重")
             && naturalFollowup.State.CustomerMessages.Count == 2
-            && naturalFollowup.State.Fields.GetValueOrDefault("delivery_time") == "2026-12-11"
+            && naturalFollowup.State.Fields.GetValueOrDefault("delivery_time") == readyDay.ToString("yyyy-MM-dd")
             && naturalFollowup.State.Fields["destination"] == "SIN",
             "待补报价的日期与价格范围回复继续关联同一草稿");
         var boxesInquiry = "10boxes/960kg /6.11cbm 147*99*42 货好 TO BUD 麻烦帮看看价格含仓位";
