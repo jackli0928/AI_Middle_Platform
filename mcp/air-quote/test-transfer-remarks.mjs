@@ -74,6 +74,9 @@ assert.equal(plans('fee_and_lithium'), 1, 'AND across dimensions');
 const sf = replies.find(r => r.id === 'schema').result.tools
   .find(t => t.name === 'filter_air_quote_result').inputSchema.properties.snapshot_filter.properties;
 assert.deepEqual(sf.transferCategories.items.enum, TRANSFER_TAGS, 'schema exposes categories');
-assert.ok(data('all').customerReply.includes('中转备注'), 'display shows transfer remark');
+// Display gating: 普货 inquiry (base has no cargo) does not match lithium surcharge
+// or low-confidence transit notes, so no transfer note is shown and no verbatim
+// fallback leaks. Literal null is never shown.
+assert.ok(!data('all').customerReply.includes('中转备注'), 'unmatched transfer notes are omitted');
 assert.ok(!data('all').customerReply.includes('null'), 'literal null never shown');
-console.log('Transfer remarks: cleaning, multi-tag, amounts, 3-dimension filter, display promotion and schema passed.');
+console.log('Transfer remarks: cleaning, multi-tag, amounts, 3-dimension filter, display gating and schema passed.');

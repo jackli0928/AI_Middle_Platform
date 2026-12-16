@@ -51,9 +51,11 @@ function cargoMatches(rule, contextCargos) {
   if (!wanted) return true;
   const cargos = contextCargos || [];
   if (cargos.includes(wanted)) return true;
-  // A lithium rule also governs generic battery cargo when the row states both
-  // tokens, but never the reverse: generic battery must not be read as lithium.
-  if (wanted === '锂电' && cargos.includes('电池')) return true;
+  // A lithium rule also governs charged/battery cargo ("带电覆盖锂电"): the
+  // broader cargo class must see a lithium-specific surcharge note. This is a
+  // one-way widening — a lithium-only rule never makes a plain-cargo inquiry
+  // match, and a charged-cargo rule never matches a lithium-only inquiry.
+  if (wanted === '锂电' && cargos.some(c => c === '电池' || c === '带电')) return true;
   return false;
 }
 

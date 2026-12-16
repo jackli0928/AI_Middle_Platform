@@ -23,6 +23,7 @@ const golden = [
     expect: { subject: '锂电', action: 'surcharge', confidence: 'high' },
     contexts: [
       { name: '锂电询价', ctx: { cargos: ['锂电'], transit: [] }, want: { surcharge: ['610元/票'] } },
+      { name: '带电询价-覆盖锂电', ctx: { cargos: ['带电'], transit: [] }, want: { surcharge: ['610元/票'] } },
       { name: '普货询价', ctx: { cargos: ['普货'], transit: [] }, want: { surcharge: [] } },
     ],
   },
@@ -103,12 +104,15 @@ const snapshotQuotes = [
     tran_remarks: '经ORD卡转不收带电的货物null' },
   { company_code: 'TK', line: 'CAN-IST-MST', price: '40', price_unit: 'CNY/KG', weight_grade: '+300',
     tran_remarks: '经CDG转运null' },
+  { company_code: 'QR', line: 'CAN-DOH-MST', price: '42', price_unit: 'CNY/KG', weight_grade: '+300',
+    tran_remarks: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用null' },
 ];
 const call = (id, cargoType, content) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
   params: { name: 'filter_air_quote_result', arguments: { destination: 'MST', piece: 5, gross_weight: 1000, volume: 6,
     cargo_type: cargoType, all_content: content, snapshot_quotes: snapshotQuotes, snapshot_filter: {} } } }) + '\n';
 child.stdin.write(call('battery', '带电', '带电货物到MST'));
 child.stdin.write(call('general', '普货', '普货到MST'));
+child.stdin.write(call('lithium', '锂电', '锂电货物到MST'));
 child.stdin.end();
 const exitCode = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 assert.equal(exitCode, 0);
@@ -116,8 +120,25 @@ const replies = output.join('').trim().split('\n').map(JSON.parse);
 const data = id => JSON.parse(replies.find(r => r.id === id).result.content[0].text);
 const batteryReply = data('battery').customerReply || '';
 const generalReply = data('general').customerReply || '';
+const lithiumReply = data('lithium').customerReply || '';
 assert.ok(batteryReply.includes('未展示') || data('battery').status === 'no_quotes',
   'battery inquiry excludes ORD-denied rate');
 assert.ok(generalReply.includes('CZ'), 'general inquiry keeps ORD rate');
 
-console.log('Transfer rules: golden cases, purity, scope/cargo gating and MCP exclusion passed.');
+// Display gating: show transfer note only on a confirmed match; omit otherwise.
+// 带电覆盖锂电: the battery inquiry DOES match the lithium surcharge rule and
+// shows the concise summary, never the verbatim note. Unmatched notes (general
+// inquiry) are omitted entirely with no verbatim fallback.
+assert.ok(batteryReply.includes('610元/票') && batteryReply.includes('加收'),
+  'battery inquiry shows matched lithium surcharge summary (带电覆盖锂电)');
+assert.ok(!batteryReply.includes('锂电池的货物'),
+  'matched surcharge shows summary, not verbatim text');
+assert.ok(!generalReply.includes('中转备注'),
+  'general inquiry omits transfer notes that do not match general cargo');
+// The lithium inquiry must show the concise surcharge summary.
+assert.ok(lithiumReply.includes('610元/票') && lithiumReply.includes('加收'),
+  'lithium inquiry shows concise matched surcharge summary');
+assert.ok(!lithiumReply.includes('若要从A地'),
+  'matched surcharge displays summary, not full verbatim note');
+
+console.log('Transfer rules: golden cases, purity, scope/cargo gating, MCP exclusion and display gating passed.');

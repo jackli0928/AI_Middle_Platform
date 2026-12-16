@@ -678,14 +678,15 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3, ruleC
       plans.set(key, plan);
     }
     const frequency = displayText(quote.frequency);
-    // L4 display: show a concise, evidence-based summary when a rule matched
-    // this inquiry (e.g. "锂电加收 610元/票"), otherwise fall back to cleaned
-    // verbatim text so no information is lost.
+    // L4 display: a transfer note is shown only when a rule actually matches
+    // this inquiry (e.g. "锂电加收 610元/票"). If nothing matches, the note is
+    // omitted entirely — no verbatim fallback. Matching/exclusion logic is
+    // unchanged; this only governs customer-facing display.
     const ruleEval = ruleContextFor ? evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)) : null;
     const matchedCargo = inquiryCargos(body).find(c => ['锂电', '带电', '电池', '电子烟', '危险品'].includes(c));
     const transferRemark = ruleEval && ruleEval.surcharge.length
       ? `${matchedCargo ? matchedCargo + '加收 ' : ''}${ruleEval.surcharge.join('、')}`
-      : parseTransferRemarks(quote?.tran_remarks).cleaned;
+      : '';
     plan.rows.push({
       text: formatQuoteLine(quote, displayedPrice.text),
       remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
