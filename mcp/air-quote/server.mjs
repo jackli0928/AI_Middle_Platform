@@ -547,7 +547,8 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   // L4: apply high-confidence transfer-note rules to this inquiry. This is an
   // additional local filter layered on top of the existing cargo/snapshot
   // filters; it never sends anything upstream. Base-rate-only bypasses rules.
-  const ruleContextFor = quote => ({ cargos: inquiryCargos(body), transit: lineTransits(quote) });
+  const ruleContextFor = quote => ({ cargos: inquiryCargos(body), transit: lineTransits(quote),
+    destination: airportCode(body.destination) });
   const ruleApplicable = body.base_rate_only ? applicable
     : applicable.filter(quote => !evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)).exclude);
   const excludedByRule = applicable.length - ruleApplicable.length;

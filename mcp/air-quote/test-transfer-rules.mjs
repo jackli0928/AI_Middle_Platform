@@ -52,6 +52,25 @@ const golden = [
     ],
   },
   {
+    // Real SZX-YYZ note: three INDEPENDENT numbered dimensions. Clause 1 is a
+    // transit+cargo deny, clause 2 a cargo surcharge, clause 3 a DESTINATION
+    // surcharge. No subject/scene may cross the numbered-clause boundary.
+    id: 'numbered-three-dimensions',
+    note: '注：1.经ORD卡转不收电子烟 2.含有锂电池的货物，国外卡车会单独收取610元/票检查费用 3. 目的地为加拿大(YYZ/YUL/YVR)收取文件费150/BLnull',
+    expect: { action: 'exclude' },
+    contexts: [
+      { name: '普货到YYZ-仅目的地费', ctx: { cargos: ['普货'], transit: ['ORD'], destination: 'YYZ' },
+        want: { surcharge: ['150/BL'] } },
+      { name: '普货到AMS-目的地不匹配', ctx: { cargos: ['普货'], transit: ['ORD'], destination: 'AMS' },
+        want: { surcharge: [] } },
+      { name: '带电到YYZ-货型费加目的地费', ctx: { cargos: ['带电'], transit: ['ORD'], destination: 'YYZ' },
+        want: { typeMap: { '610元/票': 'cargo', '150/BL': 'scope' },
+          labelHas: { '150/BL': '目的地' } } },
+      { name: '电子烟经ORD-排除且保留目的地费', ctx: { cargos: ['电子烟'], transit: ['ORD'], destination: 'YYZ' },
+        want: { exclude: true, surcharge: ['150/BL'] } },
+    ],
+  },
+  {
     id: 'variant-deny-no-airport',
     note: '不收电子烟null',
     expect: { subject: '电子烟', action: 'exclude', confidence: 'high' },
@@ -106,6 +125,12 @@ for (const g of golden) {
         const item = outcome.surchargeItems.find(i => i.raw === amount);
         assert.equal(item.label, label, `${g.id}/${c.name}: ${amount} labelled ${label}`);
       }
+    if (c.want.labelHas)
+      for (const [amount, fragment] of Object.entries(c.want.labelHas)) {
+        const item = outcome.surchargeItems.find(i => i.raw === amount);
+        assert.ok(item && item.label.includes(fragment),
+          `${g.id}/${c.name}: ${amount} label contains ${fragment}`);
+      }
   }
 }
 
@@ -133,8 +158,8 @@ const snapshotQuotes = [
   { company_code: 'QR', line: 'CAN-DOH-MST', price: '42', price_unit: 'CNY/KG', weight_grade: '+300',
     tran_remarks: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用null' },
 ];
-const call = (id, cargoType, content, quotes = snapshotQuotes) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
-  params: { name: 'filter_air_quote_result', arguments: { destination: 'MST', piece: 5, gross_weight: 1000, volume: 6,
+const call = (id, cargoType, content, quotes = snapshotQuotes, destination = 'MST') => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'filter_air_quote_result', arguments: { destination, piece: 5, gross_weight: 1000, volume: 6,
     cargo_type: cargoType, all_content: content, snapshot_quotes: quotes, snapshot_filter: {} } } }) + '\n';
 child.stdin.write(call('battery', '带电', '带电货物到MST'));
 child.stdin.write(call('general', '普货', '普货到MST'));
@@ -145,6 +170,13 @@ const mixedQuotes = [{ company_code: 'CZ', line: 'CAN-PKX-MST', price: '28', pri
   weight_grade: '+500', tran_remarks: mixedNote }];
 child.stdin.write(call('mixed-battery', '带电', '带电货物到MST', mixedQuotes));
 child.stdin.write(call('mixed-general', '普货', '普货到MST', mixedQuotes));
+// Real SZX-YYZ note with three numbered dimensions. Destination fee 150/BL
+// must show on a YYZ inquiry even though YYZ is the terminal, not a transit.
+const yyzNote = '注：1.经ORD卡转不收电子烟 2.含有锂电池的货物，国外卡车会单独收取610元/票检查费用 3. 目的地为加拿大(YYZ/YUL/YVR)收取文件费150/BLnull';
+const yyzQuotes = [{ company_code: 'CZ', line: 'SZX-ORD-YYZ', price: '60.00', price_unit: 'CNY/KG',
+  weight_grade: '+500', tran_remarks: yyzNote }];
+child.stdin.write(call('yyz-general', '普货', 'SZX-YYZ货物到YYZ', yyzQuotes, 'YYZ'));
+child.stdin.write(call('yyz-ams', '普货', 'SZX-AMS货物到AMS', yyzQuotes, 'AMS'));
 child.stdin.end();
 const exitCode = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 assert.equal(exitCode, 0);
@@ -189,4 +221,18 @@ assert.ok(mixedGeneralReply.includes('Swissport条件') && mixedGeneralReply.inc
 assert.ok(!mixedGeneralReply.includes('610元/票') && !mixedGeneralReply.includes('带电加收'),
   'mixed note: general inquiry does not show cargo surcharge');
 
-console.log('Transfer rules: golden cases, purity, scope/cargo gating, mixed-condition labels, MCP exclusion and display gating passed.');
+// Numbered three-dimension note: a destination fee is shown on a YYZ inquiry
+// (YYZ is the terminal, not a transit), suppressed on a non-matching AMS
+// inquiry, and the cargo fee never leaks into a general inquiry.
+const yyzGeneralReply = data('yyz-general').customerReply || '';
+const yyzAmsReply = data('yyz-ams').customerReply || '';
+assert.ok(yyzGeneralReply.includes('150/BL') && yyzGeneralReply.includes('目的地'),
+  'YYZ inquiry shows destination-conditioned 150/BL fee');
+assert.ok(!yyzGeneralReply.includes('610元/票'),
+  'YYZ general inquiry does not show the cargo surcharge');
+assert.ok(!yyzGeneralReply.includes('null'),
+  'YYZ note never leaks literal null');
+assert.ok(!yyzAmsReply.includes('150/BL'),
+  'AMS inquiry suppresses the Canada-destination fee');
+
+console.log('Transfer rules: golden cases, purity, scope/cargo/destination gating, numbered-clause isolation, MCP exclusion and display gating passed.');

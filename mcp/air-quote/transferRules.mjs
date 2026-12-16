@@ -27,6 +27,8 @@ export function buildRules(raw) {
     const cargo = canonicalCargo(slot.subject);
     const scope = {
       transits: slot.scope.transits,
+      destinations: slot.scope.destinations || [],
+      destinationCue: Boolean(slot.scope.destinationCue),
       warehouses: slot.scope.warehouses,
       thresholds: slot.scope.thresholds,
       keywords: slot.scope.keywords,
@@ -61,12 +63,27 @@ function cargoMatches(rule, contextCargos) {
   return false;
 }
 
+// Scope has two independent dimensions: transit codes (matched against the
+// quote's intermediate stops) and destination codes (matched against this
+// inquiry's destination). A rule with only a destination dimension must be
+// tested against the destination, never against lineTransits — that mismatch
+// is exactly why "目的地为加拿大(YYZ...)" failed on an SZX-ORD-YYZ quote.
 function scopeMatches(rule, context) {
   const transits = (rule.scope.transits || []).map(x => x.toUpperCase());
-  if (!transits.length) return true;
-  const lineCodes = (context.transit || []).map(x => String(x).toUpperCase());
-  if (!lineCodes.length) return true; // unknown line: do not block by scope
-  return transits.some(code => lineCodes.includes(code));
+  const destinations = (rule.scope.destinations || []).map(x => x.toUpperCase());
+  if (!transits.length && !destinations.length) return true;
+
+  if (destinations.length) {
+    const dest = String(context.destination || '').toUpperCase();
+    if (!dest) return true; // unknown destination: do not block
+    if (!destinations.includes(dest)) return false;
+  }
+  if (transits.length) {
+    const lineCodes = (context.transit || []).map(x => String(x).toUpperCase());
+    if (!lineCodes.length) return true; // unknown line: do not block by scope
+    if (!transits.some(code => lineCodes.includes(code))) return false;
+  }
+  return true;
 }
 
 // L3: pure evaluate. Never mutates rule/context, never throws on missing data.

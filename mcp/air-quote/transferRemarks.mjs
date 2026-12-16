@@ -86,6 +86,23 @@ export function splitSegments(cleaned) {
     .filter(s => s.length > 1 && !/^注[：:]?$/.test(s));
 }
 
+// L0b: numbered clauses ("1. ... 2. ... 3. ...") are INDEPENDENT condition
+// dimensions. Each ordinal is a hard boundary: no cargo subject or scene may
+// propagate across it. Commas only split inside one clause for local discourse
+// (e.g. "含锂电池的货物，收取610元/票" stays one dimension). This is a generic
+// list-structure signal, independent of any business vocabulary.
+export function splitClauses(cleaned) {
+  if (!cleaned) return [];
+  const guarded = cleaned.normalize('NFKC').replace(/(?<=\d),(?=\d{3}(?!\d))/gu, THOUSANDS_GUARD);
+  // Insert a boundary before an ordinal that follows whitespace/colon/stop or
+  // starts the string. The trailing \S keeps the ordinal's first content char.
+  const marked = guarded.replace(/(?:^|(?<=[\s：:。；;，,]))(\d{1,2}[.、](?!\d)\s*\S)/gu, '\n$1');
+  return marked.split(/[\r\n]/u)
+    .map(c => c.trim().replace(/^\d{1,2}[.、](?!\d)\s*/u, '').trim())
+    .map(c => c.replaceAll(THOUSANDS_GUARD, ','))
+    .filter(c => c.length > 1 && !/^注[：:]?$/.test(c));
+}
+
 // Tag a single segment. Multiple tags are expected and preserved.
 export function tagSegment(segment) {
   const tags = TAGS.filter(tag => tagRules[tag].test(segment));
@@ -145,6 +162,9 @@ const vocabPattern = {
 const AIRPORT_CODE = /\b[A-Z]{3}\b/gu;
 const CONDITION_HINT = /若|如果|如要|如从|除非|但\b|但是|须在|需在|超过|以上|以下/u;
 const GENERIC_SUBJECT = /([\u4e00-\u9fff]{2,10}?)的货物/gu;
+// An airport code after a destination cue is a destination dimension, not a
+// transit. "目的地为加拿大(YYZ/YUL/YVR)" -> destinations; "经ORD卡转" -> transits.
+const DESTINATION_CUE = /(?:目的地|目的港|到达|抵达|运至|去往|至)\s*(?:为|是)?\s*[（(\u4e00-\u9fff]*/u;
 
 // Extracts seven slots from one segment. Scope captures where a rule applies
 // (transit codes / warehouse names / thresholds); subject captures what it
@@ -157,9 +177,15 @@ export function extractSlots(segment) {
   for (const [key, pattern] of Object.entries(vocabPattern))
     hits[key] = pattern ? [...new Set(text.match(pattern) ?? [])] : [];
 
-  const transits = [...new Set(text.match(AIRPORT_CODE) ?? [])];
+  const allCodes = [...new Set(text.match(AIRPORT_CODE) ?? [])];
+  // A destination cue in front of the codes marks a destination dimension.
+  // Otherwise they are transit codes. Cues naming a country/city without a
+  // code still count as a destination dimension via the scope keyword below.
+  const hasDestinationCue = DESTINATION_CUE.test(text);
+  const destinations = hasDestinationCue ? allCodes : [];
+  const transits = hasDestinationCue ? [] : allCodes;
   const warehouses = [...new Set(
-    (text.match(/\b[A-Z][A-Za-z]{2,}\b/gu) ?? []).filter(w => !transits.includes(w)) )];
+    (text.match(/\b[A-Z][A-Za-z]{2,}\b/gu) ?? []).filter(w => !allCodes.includes(w)) )];
   const thresholds = [];
   for (const match of text.matchAll(thresholdPattern)) {
     const g = match.groups || {};
@@ -192,7 +218,8 @@ export function extractSlots(segment) {
     && (action === 'exclude' || (action === 'surcharge' && amounts.length > 0));
 
   return {
-    scope: { transits, warehouses, thresholds, keywords: hits.scope },
+    scope: { transits, destinations, warehouses, thresholds, keywords: hits.scope,
+      destinationCue: hasDestinationCue },
     subject: subjects,
     polarity,
     action,
@@ -210,71 +237,78 @@ export function extractSlots(segment) {
 const SCENE_KEYWORDS = new Set(['卡转点', '卡车线路', '仓库', '路径', '到达站', '中转', '转运', '卡转']);
 function startsScene(slot) {
   if (CONDITION_HINT.test(slot.evidence)) return true;
-  if (slot.scope.transits.length || slot.scope.warehouses.length) return true;
+  if (slot.scope.transits.length || slot.scope.destinations.length || slot.scope.warehouses.length) return true;
+  if (slot.scope.destinationCue) return true;
   return slot.scope.keywords.some(k => SCENE_KEYWORDS.has(k));
 }
-// Human-readable label for a scope-conditioned fee, e.g. "Swissport卡转".
+// Human-readable label for a scope-conditioned fee, e.g. "Swissport卡转" or
+// "目的地加拿大(YYZ/YUL/YVR)". A destination dimension is labelled by its cue
+// plus named place/codes rather than being mistaken for a transit point.
 export function sceneLabel(slot) {
+  if (slot.scope.destinationCue || slot.scope.destinations.length) {
+    const cue = slot.evidence.match(/(目的地|目的港|到达|抵达|运至|去往|至)\s*(为|是)?\s*([\u4e00-\u9fff]{2,12})/u);
+    const place = cue ? cue[3] : '';
+    const codes = slot.scope.destinations.join('/');
+    return ['目的地', place, codes].filter(Boolean).join('');
+  }
   const named = [...slot.scope.warehouses, ...slot.scope.transits];
   if (named.length) return named.join('·');
   const kw = slot.scope.keywords.filter(k => SCENE_KEYWORDS.has(k));
   return kw.length ? kw.join('·') : '';
 }
 
-export function extractSlotsFromRemarks(raw) {
-  const parsed = parseTransferRemarks(raw);
-  const slots = parsed.segments.map(segment => extractSlots(segment)).filter(Boolean);
-  // L1 discourse propagation with a scene boundary. A cargo subject carries
-  // forward only through adjacent action clauses of the SAME scene. Once a new
-  // scene starts, fees are tagged as route/warehouse conditions (conditionType
-  // 'scope') instead of being mis-attributed to the earlier cargo.
+// L1: numbered clauses are independent dimensions — resolve each one in
+// isolation, then flatten. No subject/scene crosses a clause boundary. Inside
+// ONE clause, commas are soft boundaries where a cargo subject or scene may
+// propagate to a following action ("含锂电池的货物，收取610元/票").
+function resolveClause(clauseText) {
+  const segments = splitSegments(clauseText);
+  const out = [];
   let carriedSubject = [];
   let sceneActive = false;
   let carriedSceneLabel = '';
-  for (const slot of slots) {
-    // A clause that names its own cargo (including "不收带电" deny rules) is a
-    // cargo condition first — it keeps its line scope for scope matching but
-    // must retain the cargo gate downstream. Only subject-less clauses can be
-    // reclassified as route/warehouse conditions by a scene boundary.
+  for (const slot of segments.map(s => extractSlots(s)).filter(Boolean)) {
     if (slot.subject.length) {
       carriedSubject = slot.subject;
       sceneActive = false;
       carriedSceneLabel = '';
       slot.conditionType = 'cargo';
       slot.conditionLabel = '';
-      continue;
-    }
-    if (startsScene(slot)) {
+    } else if (startsScene(slot)) {
       sceneActive = true;
       slot.conditionType = 'scope';
       const label = sceneLabel(slot);
       if (label) carriedSceneLabel = label;
       slot.conditionLabel = label || carriedSceneLabel;
-      // Scope-anchored fees are explicit conditions; they are safe to display
-      // with a label even though no cargo type triggers them.
       if (slot.action === 'surcharge' && slot.amount.length) slot.confidence = 'high';
-      continue;
-    }
-    if (sceneActive && (slot.action === 'surcharge' || slot.action === 'exclude')) {
-      // Pure action inside an active scene (e.g. "要收取1.013元/公斤的费用")
-      // inherits the scene label, not the earlier cargo.
+    } else if (sceneActive && (slot.action === 'surcharge' || slot.action === 'exclude')) {
       slot.conditionType = 'scope';
       slot.conditionLabel = sceneLabel(slot) || carriedSceneLabel;
       if (slot.amount.length) slot.confidence = 'high';
-      continue;
-    }
-    if (carriedSubject.length) {
+    } else if (carriedSubject.length) {
       slot.subject = [...carriedSubject];
       slot.inheritedSubject = true;
       slot.conditionType = 'cargo';
       slot.conditionLabel = '';
       const hasCondition = slot.polarity !== 'neutral' || slot.scope.thresholds.length > 0
-        || slot.scope.transits.length > 0 || slot.scope.warehouses.length > 0;
+        || slot.scope.transits.length > 0 || slot.scope.destinations.length
+        || slot.scope.destinationCue || slot.scope.warehouses.length > 0;
       slot.confidence = (hasCondition || slot.action === 'surcharge' || slot.action === 'exclude')
         && slot.amount.length > 0 ? 'high' : slot.confidence;
     }
+    out.push(slot);
   }
-  return { cleaned: parsed.cleaned, slots };
+  return out;
+}
+
+export function extractSlotsFromRemarks(raw) {
+  const cleaned = cleanTransferRemarks(raw);
+  if (!cleaned) return { cleaned, slots: [] };
+  const clauses = splitClauses(cleaned);
+  // A note with no ordinal is a single dimension; keep the whole text together.
+  const groups = (clauses.length ? clauses : [cleaned]).map(c => cleanTransferRemarks(c)).filter(Boolean);
+  const slots = groups.flatMap(resolveClause);
+  return { cleaned, slots };
 }
 
 // Three-dimension filter (categories + cargos + keywords), OR within a dimension,
