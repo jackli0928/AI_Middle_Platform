@@ -2,7 +2,7 @@
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 import { customerCargoRequirement, interpretRemarks, remarkApplicability,
-  visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
+  visibleRemarkDisplay, cargoRemarkMismatch, priceRemarkSceneFees } from './remarks.mjs';
 import { parseTransferRemarks, matchesTransferFilter, TRANSFER_TAGS, TRANSFER_CARGOS } from './transferRemarks.mjs';
 import { evaluateAll as evaluateTransferRules } from './transferRules.mjs';
 
@@ -716,9 +716,15 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3, ruleC
     // unchanged; this only governs customer-facing display.
     const ruleEval = ruleContextFor ? evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)) : null;
     const transferRemark = transferRemarkDisplay(ruleEval, body);
+    const feeRemark = visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText);
+    // Scene-conditioned fees in fees_remarks are shown with their own condition
+    // label. Cargo-conditioned fees stay hidden. De-duplicate against the legacy
+    // display pass so a phrase never appears twice.
+    const sceneFees = ruleContextFor ? priceRemarkSceneFees(quote?.fees_remarks, ruleContextFor(quote)) : [];
+    const remark = [...new Set([...feeRemark, ...sceneFees])].join('；');
     plan.rows.push({
       text: formatQuoteLine(quote, displayedPrice.text),
-      remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
+      remark,
       transferRemark,
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),

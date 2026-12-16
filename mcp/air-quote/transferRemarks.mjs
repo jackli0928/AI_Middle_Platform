@@ -61,7 +61,7 @@ const FEE_NOUN = /[\u4e00-\u9fff]{1,6}(?:费用|费)/u;
 const VAGUE_FEE = /^(?:的|相关|其他|此|该)?费用$/u;
 // Action verbs may be greedily absorbed into a fee noun ("收取文件费");
 // strip them so only the fee name remains. Longest-first to avoid partial cuts.
-const FEE_VERB_PREFIX = /^(?:单独收取|另行收取|另外收取|收取|加收|另收|另计|增收|补收|收费|支付|缴纳|加|另)/u;
+const FEE_VERB_PREFIX = /^(?:单独收取|另行收取|另外收取|需要支付|需支付|须支付|要支付|需要付|需付|须付|要付|收取|加收|另收|另计|增收|补收|收费|支付|缴纳|加|另)/u;
 export function feeNameNear(text, raw) {
   const idx = typeof text === 'string' ? text.indexOf(raw) : -1;
   if (idx < 0 || !raw) return '';

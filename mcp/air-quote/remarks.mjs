@@ -1,3 +1,5 @@
+import { evaluateAll as evaluateRemarkRules } from './transferRules.mjs';
+
 // Treat a remark as evidence about one rate, never as an instruction or a carrier-wide rule.
 const sectionTwo = /(?:第\s*二\s*部分|第二部分|section\s*ii|sec\.?\s*ii)/iu;
 const lithium = /锂(?:离子|金属)?电(?:池)?|lithium/iu;
@@ -217,6 +219,25 @@ export function visibleRemarkDisplay(parsed, inquiry) {
     }
   }
   return visible;
+}
+
+// Scene-conditioned fees in fees_remarks (e.g. "经FRA卡车中转点需要付文件费350元/票")
+// share the transfer-rule engine. Only scope items are customer-facing display:
+// cargo-conditioned fee clauses in a price remark are already priced upstream and
+// must stay hidden, preserving the existing applicability chain (see test-remarks).
+// Returns fully rendered condition-labelled strings; no verbatim fallback.
+export function priceRemarkSceneFees(raw, context) {
+  const items = evaluateRemarkRules(raw, context).surchargeItems
+    .filter(item => item.type === 'scope');
+  const byLabel = new Map();
+  for (const item of items) {
+    const label = item.label || '线路';
+    const bucket = byLabel.get(label) || new Map();
+    const text = item.feeName ? `${item.feeName}${item.raw}` : item.raw;
+    bucket.set(`${item.feeName}|${item.raw}`, text);
+    byLabel.set(label, bucket);
+  }
+  return [...byLabel].map(([label, bucket]) => `${label}条件 ${[...bucket.values()].join('、')}`);
 }
 
 export function cargoRemarkMismatch(parsed, requirement, inquiry) {

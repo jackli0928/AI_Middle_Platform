@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { customerCargoRequirement, interpretRemarks, remarkApplicability,
-  visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
+  visibleRemarkDisplay, cargoRemarkMismatch, priceRemarkSceneFees } from './remarks.mjs';
 
 const cargo = customerCargoRequirement('PVG-DOH 2件500kg2方，第二部分锂电');
 const piCargo = customerCargoRequirement('PVG-DOH 2件500kg2方，PI966第二部分锂电');
@@ -204,4 +204,23 @@ assert.deepEqual(visibleRemarkDisplay(czShareParsed,
 // Bare "不分泡" (no weight gate) still passes through unchanged.
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('泡货不分泡'),
   { all_content: 'test', gross_weight: 200, volume: 2.5 }), ['不分泡']);
+
+// Scene-conditioned price-remark fees reuse the transfer-rule engine but show
+// only scope items, with the scene label; cargo-conditioned fee clauses stay
+// hidden even when the cargo matches.
+const sceneCtx = { cargos: [], transit: ['FRA'], destination: 'FRA', content: 'CAN-FRA 经FRA卡车中转点' };
+assert.deepEqual(priceRemarkSceneFees(czShareRemark, sceneCtx), ['FRA条件 南航文件费350元/票']);
+// A different transit line does not match the FRA-scoped fee.
+assert.deepEqual(priceRemarkSceneFees(czShareRemark,
+  { ...sceneCtx, transit: ['ORD'] }), []);
+// Warehouse/route-keyword anchors need inquiry-side evidence (real sample text).
+const swissRemark = '经Swissport卡车线路T1文件费422元/文件';
+assert.deepEqual(priceRemarkSceneFees(swissRemark,
+  { cargos: [], transit: [], destination: 'FRA', content: '经Swissport卡车线路' }),
+  ['Swissport条件 文件费422元/文件']);
+assert.deepEqual(priceRemarkSceneFees(swissRemark,
+  { cargos: [], transit: [], destination: 'FRA', content: 'CAN-FRA 200KG' }), []);
+// A cargo-conditioned fee in a price remark is never displayed (already priced).
+assert.deepEqual(priceRemarkSceneFees('含有锂电池的货物，收取850/票检查费',
+  { cargos: ['锂电'], transit: [], destination: 'FRA', content: '锂电' }), []);
 console.log('Remark display, applicability, surcharge verbatim and final-price checks passed.');
