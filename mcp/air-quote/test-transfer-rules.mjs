@@ -37,6 +37,21 @@ const golden = [
     ],
   },
   {
+    // Real note: three fees belong to TWO different conditions. 610 is the
+    // lithium/charged cargo fee; 422 and 1.013 are Swissport route/warehouse
+    // fees and must be typed 'scope', never attributed to the cargo.
+    id: 'mixed-condition-fees',
+    note: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件,若要从A地的Swissport仓库到B地的Swissport仓库，但B地是第三方卡车公司运营的，要收取1.013元/公斤的费用null',
+    expect: { subject: '锂电', action: 'surcharge' },
+    contexts: [
+      { name: '带电三费分类', ctx: { cargos: ['带电'], transit: [] },
+        want: { typeMap: { '610元/票': 'cargo', '422元/文件': 'scope', '1.013元/公斤': 'scope' },
+          labels: { '422元/文件': 'Swissport', '1.013元/公斤': 'Swissport' } } },
+      { name: '普货只留线路费', ctx: { cargos: ['普货'], transit: [] },
+        want: { surcharge: ['422元/文件', '1.013元/公斤'] } },
+    ],
+  },
+  {
     id: 'variant-deny-no-airport',
     note: '不收电子烟null',
     expect: { subject: '电子烟', action: 'exclude', confidence: 'high' },
@@ -80,11 +95,22 @@ for (const g of golden) {
     if (c.want.surchargeIncludes)
       for (const amount of c.want.surchargeIncludes)
         assert.ok(outcome.surcharge.includes(amount), `${g.id}/${c.name}: includes ${amount}`);
+    if (c.want.typeMap)
+      for (const [amount, type] of Object.entries(c.want.typeMap)) {
+        const item = outcome.surchargeItems.find(i => i.raw === amount);
+        assert.ok(item, `${g.id}/${c.name}: item ${amount} present`);
+        assert.equal(item.type, type, `${g.id}/${c.name}: ${amount} typed ${type}`);
+      }
+    if (c.want.labels)
+      for (const [amount, label] of Object.entries(c.want.labels)) {
+        const item = outcome.surchargeItems.find(i => i.raw === amount);
+        assert.equal(item.label, label, `${g.id}/${c.name}: ${amount} labelled ${label}`);
+      }
   }
 }
 
 // Phase 3: evaluate() is pure and tolerates missing fields.
-assert.deepEqual(evaluate(null, {}), { exclude: false, surcharge: [], explain: [], confidence: undefined }, 'null rule tolerated');
+assert.deepEqual(evaluate(null, {}), { exclude: false, surcharge: [], surchargeItems: [], explain: [], confidence: undefined }, 'null rule tolerated');
 const rule = buildRules('经ORD卡转不收带电null').rules[0];
 const snapshot = JSON.stringify(rule);
 evaluate(rule, { cargos: ['带电'], transit: ['ORD'] });
@@ -107,12 +133,18 @@ const snapshotQuotes = [
   { company_code: 'QR', line: 'CAN-DOH-MST', price: '42', price_unit: 'CNY/KG', weight_grade: '+300',
     tran_remarks: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用null' },
 ];
-const call = (id, cargoType, content) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+const call = (id, cargoType, content, quotes = snapshotQuotes) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
   params: { name: 'filter_air_quote_result', arguments: { destination: 'MST', piece: 5, gross_weight: 1000, volume: 6,
-    cargo_type: cargoType, all_content: content, snapshot_quotes: snapshotQuotes, snapshot_filter: {} } } }) + '\n';
+    cargo_type: cargoType, all_content: content, snapshot_quotes: quotes, snapshot_filter: {} } } }) + '\n';
 child.stdin.write(call('battery', '带电', '带电货物到MST'));
 child.stdin.write(call('general', '普货', '普货到MST'));
 child.stdin.write(call('lithium', '锂电', '锂电货物到MST'));
+// Mixed-condition note: cargo fee + two Swissport route fees.
+const mixedNote = '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件,若要从A地的Swissport仓库到B地的Swissport仓库，但B地是第三方卡车公司运营的，要收取1.013元/公斤的费用null';
+const mixedQuotes = [{ company_code: 'CZ', line: 'CAN-PKX-MST', price: '28', price_unit: 'CNY/KG',
+  weight_grade: '+500', tran_remarks: mixedNote }];
+child.stdin.write(call('mixed-battery', '带电', '带电货物到MST', mixedQuotes));
+child.stdin.write(call('mixed-general', '普货', '普货到MST', mixedQuotes));
 child.stdin.end();
 const exitCode = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 assert.equal(exitCode, 0);
@@ -141,4 +173,20 @@ assert.ok(lithiumReply.includes('610元/票') && lithiumReply.includes('加收')
 assert.ok(!lithiumReply.includes('若要从A地'),
   'matched surcharge displays summary, not full verbatim note');
 
-console.log('Transfer rules: golden cases, purity, scope/cargo gating, MCP exclusion and display gating passed.');
+// Mixed-condition display: cargo fee labelled by cargo, route fees labelled by
+// scene; the two Swissport fees are never presented as a 带电 surcharge.
+const mixedBatteryReply = data('mixed-battery').customerReply || '';
+const mixedGeneralReply = data('mixed-general').customerReply || '';
+assert.ok(mixedBatteryReply.includes('带电加收 610元/票'),
+  'mixed note: cargo fee shown as 带电加收');
+assert.ok(mixedBatteryReply.includes('Swissport条件') && mixedBatteryReply.includes('422元/文件')
+  && mixedBatteryReply.includes('1.013元/公斤'),
+  'mixed note: route fees shown with Swissport condition label');
+assert.ok(!mixedBatteryReply.includes('带电加收 610元/票、422元/文件'),
+  'mixed note: route fees not merged into cargo surcharge');
+assert.ok(mixedGeneralReply.includes('Swissport条件') && mixedGeneralReply.includes('422元/文件'),
+  'mixed note: general inquiry keeps route-conditioned fees');
+assert.ok(!mixedGeneralReply.includes('610元/票') && !mixedGeneralReply.includes('带电加收'),
+  'mixed note: general inquiry does not show cargo surcharge');
+
+console.log('Transfer rules: golden cases, purity, scope/cargo gating, mixed-condition labels, MCP exclusion and display gating passed.');

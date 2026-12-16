@@ -31,9 +31,11 @@ export function buildRules(raw) {
       thresholds: slot.scope.thresholds,
       keywords: slot.scope.keywords,
     };
+    const conditionType = slot.conditionType === 'scope' ? 'scope' : 'cargo';
     rules.push({
       scope,
-      condition: { cargo, inherited: Boolean(slot.inheritedSubject) },
+      condition: { cargo, inherited: Boolean(slot.inheritedSubject), type: conditionType,
+        label: slot.conditionLabel || '' },
       polarity: slot.polarity,
       action: slot.action,
       surcharge: slot.action === 'surcharge'
@@ -70,10 +72,19 @@ function scopeMatches(rule, context) {
 // L3: pure evaluate. Never mutates rule/context, never throws on missing data.
 // Returns exactly { exclude, surcharge, explain, confidence }.
 // Only high-confidence rules can force exclude or claim a surcharge amount.
+// evaluate() stays pure. Surcharges are returned as structured items carrying
+// their condition type/label so L4 can render cargo fees and route/warehouse
+// fees with the right, distinct labels. The flat `surcharge` string list is
+// kept for backwards compatibility with existing callers/tests.
 export function evaluate(rule, context = {}) {
-  const result = { exclude: false, surcharge: [], explain: [], confidence: rule?.confidence };
+  const result = { exclude: false, surcharge: [], surchargeItems: [], explain: [], confidence: rule?.confidence };
   if (!rule || rule.confidence !== 'high') return result;
-  if (!cargoMatches(rule, context.cargos)) return result;
+  // Cargo gating applies to every rule that has a cargo subject, and to all
+  // exclusion rules (a "不收X" ban is always cargo-specific). Only route/
+  // warehouse-conditioned SURCHARGES bypass the cargo gate — they apply to the
+  // line itself and must not be dropped for 普货/带电 inquiries.
+  const isScopeFee = rule.condition.type === 'scope' && rule.action === 'surcharge';
+  if (!isScopeFee && !cargoMatches(rule, context.cargos)) return result;
   if (!scopeMatches(rule, context)) return result;
 
   if (rule.action === 'exclude' && (rule.polarity === 'deny' || rule.polarity === 'only')) {
@@ -81,6 +92,12 @@ export function evaluate(rule, context = {}) {
     result.explain.push(rule.evidence);
   } else if (rule.action === 'surcharge' && rule.surcharge.length) {
     result.surcharge = rule.surcharge.map(s => s.raw);
+    result.surchargeItems = rule.surcharge.map(s => ({
+      raw: s.raw,
+      type: rule.condition.type,
+      label: rule.condition.label || '',
+      cargo: rule.condition.cargo || '',
+    }));
     result.explain.push(rule.evidence);
   }
   return result;
@@ -89,10 +106,18 @@ export function evaluate(rule, context = {}) {
 export function evaluateAll(raw, context = {}) {
   const built = buildRules(raw);
   const outcomes = built.rules.map(rule => evaluate(rule, context));
+  const seenItem = new Set();
+  const surchargeItems = outcomes.flatMap(o => o.surchargeItems).filter(item => {
+    const key = `${item.type}|${item.label}|${item.raw}`;
+    if (seenItem.has(key)) return false;
+    seenItem.add(key);
+    return true;
+  });
   return {
     cleaned: built.cleaned,
     exclude: outcomes.some(o => o.exclude),
     surcharge: [...new Set(outcomes.flatMap(o => o.surcharge))],
+    surchargeItems,
     explain: [...new Set(outcomes.flatMap(o => o.explain))],
   };
 }

@@ -640,6 +640,30 @@ function formatPlan({ label, rows }, index) {
   return [title, ...details].join('  \n');
 }
 
+// L4 display helper: render cargo-conditioned fees under the inquiry cargo,
+// and route/warehouse-conditioned fees under their own scene label. A Swissport
+// route fee is never presented as a cargo surcharge. No rule match -> empty
+// (omit the transfer note entirely; no verbatim fallback).
+function transferRemarkDisplay(ruleEval, body) {
+  const items = ruleEval?.surchargeItems || [];
+  if (!items.length) return '';
+  const parts = [];
+  const cargoItems = items.filter(i => i.type !== 'scope');
+  const scopeItems = items.filter(i => i.type === 'scope');
+  if (cargoItems.length) {
+    const matchedCargo = inquiryCargos(body).find(c => ['锂电', '带电', '电池', '电子烟', '危险品'].includes(c))
+      || cargoItems[0].cargo;
+    parts.push(`${matchedCargo ? matchedCargo + '加收 ' : ''}${[...new Set(cargoItems.map(i => i.raw))].join('、')}`);
+  }
+  const byLabel = new Map();
+  for (const item of scopeItems) {
+    const label = item.label || '线路';
+    byLabel.set(label, [...(byLabel.get(label) || []), item.raw]);
+  }
+  for (const [label, raws] of byLabel) parts.push(`${label}条件 ${[...new Set(raws)].join('、')}`);
+  return parts.join('；');
+}
+
 function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3, ruleContextFor = null, excludedByRule = 0) {
   const plans = new Map();
   const ratio = body.gross_weight / body.volume;
@@ -683,10 +707,7 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3, ruleC
     // omitted entirely — no verbatim fallback. Matching/exclusion logic is
     // unchanged; this only governs customer-facing display.
     const ruleEval = ruleContextFor ? evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)) : null;
-    const matchedCargo = inquiryCargos(body).find(c => ['锂电', '带电', '电池', '电子烟', '危险品'].includes(c));
-    const transferRemark = ruleEval && ruleEval.surcharge.length
-      ? `${matchedCargo ? matchedCargo + '加收 ' : ''}${ruleEval.surcharge.join('、')}`
-      : '';
+    const transferRemark = transferRemarkDisplay(ruleEval, body);
     plan.rows.push({
       text: formatQuoteLine(quote, displayedPrice.text),
       remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),

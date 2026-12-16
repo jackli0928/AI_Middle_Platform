@@ -202,18 +202,72 @@ export function extractSlots(segment) {
   };
 }
 
+// Scene boundary: a clause that introduces a conditional frame (若/如果/但/须在…)
+// or a concrete scope entity (airport code / named warehouse / route keyword)
+// starts a NEW condition. Cargo subject must not propagate across this boundary —
+// "红色卡转点Swissport…422元/文件" is a route condition, not a lithium surcharge.
+// These are grammatical signals, not per-remark vocabulary.
+const SCENE_KEYWORDS = new Set(['卡转点', '卡车线路', '仓库', '路径', '到达站', '中转', '转运', '卡转']);
+function startsScene(slot) {
+  if (CONDITION_HINT.test(slot.evidence)) return true;
+  if (slot.scope.transits.length || slot.scope.warehouses.length) return true;
+  return slot.scope.keywords.some(k => SCENE_KEYWORDS.has(k));
+}
+// Human-readable label for a scope-conditioned fee, e.g. "Swissport卡转".
+export function sceneLabel(slot) {
+  const named = [...slot.scope.warehouses, ...slot.scope.transits];
+  if (named.length) return named.join('·');
+  const kw = slot.scope.keywords.filter(k => SCENE_KEYWORDS.has(k));
+  return kw.length ? kw.join('·') : '';
+}
+
 export function extractSlotsFromRemarks(raw) {
   const parsed = parseTransferRemarks(raw);
   const slots = parsed.segments.map(segment => extractSlots(segment)).filter(Boolean);
-  // L1 discourse propagation: a clause that introduces a subject (e.g. "含锂电池的货物")
-  // carries it forward to following clauses that state the action ("收取610元/票")
-  // but omit the subject. This is a generic coreference rule, not a per-remark hack.
+  // L1 discourse propagation with a scene boundary. A cargo subject carries
+  // forward only through adjacent action clauses of the SAME scene. Once a new
+  // scene starts, fees are tagged as route/warehouse conditions (conditionType
+  // 'scope') instead of being mis-attributed to the earlier cargo.
   let carriedSubject = [];
+  let sceneActive = false;
+  let carriedSceneLabel = '';
   for (const slot of slots) {
-    if (slot.subject.length) carriedSubject = slot.subject;
-    else if (carriedSubject.length) {
+    // A clause that names its own cargo (including "不收带电" deny rules) is a
+    // cargo condition first — it keeps its line scope for scope matching but
+    // must retain the cargo gate downstream. Only subject-less clauses can be
+    // reclassified as route/warehouse conditions by a scene boundary.
+    if (slot.subject.length) {
+      carriedSubject = slot.subject;
+      sceneActive = false;
+      carriedSceneLabel = '';
+      slot.conditionType = 'cargo';
+      slot.conditionLabel = '';
+      continue;
+    }
+    if (startsScene(slot)) {
+      sceneActive = true;
+      slot.conditionType = 'scope';
+      const label = sceneLabel(slot);
+      if (label) carriedSceneLabel = label;
+      slot.conditionLabel = label || carriedSceneLabel;
+      // Scope-anchored fees are explicit conditions; they are safe to display
+      // with a label even though no cargo type triggers them.
+      if (slot.action === 'surcharge' && slot.amount.length) slot.confidence = 'high';
+      continue;
+    }
+    if (sceneActive && (slot.action === 'surcharge' || slot.action === 'exclude')) {
+      // Pure action inside an active scene (e.g. "要收取1.013元/公斤的费用")
+      // inherits the scene label, not the earlier cargo.
+      slot.conditionType = 'scope';
+      slot.conditionLabel = sceneLabel(slot) || carriedSceneLabel;
+      if (slot.amount.length) slot.confidence = 'high';
+      continue;
+    }
+    if (carriedSubject.length) {
       slot.subject = [...carriedSubject];
       slot.inheritedSubject = true;
+      slot.conditionType = 'cargo';
+      slot.conditionLabel = '';
       const hasCondition = slot.polarity !== 'neutral' || slot.scope.thresholds.length > 0
         || slot.scope.transits.length > 0 || slot.scope.warehouses.length > 0;
       slot.confidence = (hasCondition || slot.action === 'surcharge' || slot.action === 'exclude')
