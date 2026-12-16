@@ -1141,6 +1141,31 @@ internal static class AutomationTests
             && destinationOnlyList.Calls.All(call => !call.ContainsKey("origin"))
             && destinationOnlyList.Calls[1]["destination"].Equals("AMS"),
             "仅列出多个目的地时不猜测起运地");
+        var bareTrailingDestinations = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "330 CTN/3115 KG/15.67 CBM       JFK/EWR", new Dictionary<string, object>());
+        check(bareTrailingDestinations.Ready && bareTrailingDestinations.Calls.Count == 2
+            && bareTrailingDestinations.Calls[0]["destination"].Equals("JFK")
+            && bareTrailingDestinations.Calls[1]["destination"].Equals("EWR")
+            && bareTrailingDestinations.Calls.All(call => !call.ContainsKey("origin")
+                && call["piece"].Equals(330) && call["gross_weight"].Equals(3115d) && call["volume"].Equals(15.67d)),
+            "件重体之后的裸机场列表按多目的地拆单，不猜测起运地");
+        var cargoBeforeCueDestinations = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "330 CTN/3115 KG/15.67 CBM              到JFK/EWR", new Dictionary<string, object>());
+        check(cargoBeforeCueDestinations.Ready && cargoBeforeCueDestinations.Calls.Count == 2
+            && cargoBeforeCueDestinations.Calls[0]["destination"].Equals("JFK")
+            && cargoBeforeCueDestinations.Calls[1]["destination"].Equals("EWR")
+            && cargoBeforeCueDestinations.Calls.All(call => !call.ContainsKey("origin")),
+            "货物单位 CBM 不会被当成起运地污染带「到」的多目的地解析");
+        check(QuoteDestinationRoutes.Parse("JFK/EWR 看下价格").Count == 2
+            && QuoteDestinationRoutes.Parse("看下JFK/EWR").Count == 2
+            && QuoteDestinationRoutes.Parse("JFK LHR 看下价格").Count == 0
+            && QuoteDestinationRoutes.Parse("起运地JFK/EWR").Count == 0,
+            "询价词前后裸机场列表可识别为多目的地，空格分隔单机场和起运地列表不误判");
+        var unitPollutedRoute = QuoteRouteResolver.Parse("15.67 CBM 到JFK/EWR");
+        check(unitPollutedRoute.Origin is null && unitPollutedRoute.Destination == "JFK"
+            && !unitPollutedRoute.OriginNeedsConfirmation
+            && QuoteRouteResolver.Parse("深圳到BIO").Origin == "SZX",
+            "RoutePattern 分支与 AirportPair 分支一致过滤货物单位，不误认起运地");
         var originDestinationLists = QuoteDialogue.Apply(new QuoteDialogueState(),
             "SZX/CAN-FRA/AMS,49 CTNS/289 KGS/2.13 CBM", new Dictionary<string, object>());
         check(originDestinationLists.Ready && originDestinationLists.Calls.Count == 2

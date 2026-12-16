@@ -7,11 +7,11 @@ public sealed record QuoteRoute(string? Origin, string? Destination, bool Origin
 public static class QuoteRouteResolver
 {
     private static readonly Regex StandaloneAirport = new(@"(?<![A-Za-z])(?<code>[A-Z]{3})(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex CargoWeight = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex CargoVolume = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:CBM|M3|M³|立方米|立方|方)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex CargoPiece = new(@"(?<![\d.])\d+\s*" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex InquiryWords = new(@"价格|仓位|舱位|运价|运费|报价|查价|看看|看下|查下|查一下|报下|报一下|询价", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex KnownPieceUnit = new(@"^" + QuoteInquiryParser.PieceUnitPattern + "$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    internal static readonly Regex CargoWeight = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:KGS?|公斤|千克)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    internal static readonly Regex CargoVolume = new(@"(?<![\d.])\d+(?:\.\d+)?\s*(?:CBM|M3|M³|立方米|立方|方)(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    internal static readonly Regex CargoPiece = new(@"(?<![\d.])\d+\s*" + QuoteInquiryParser.PieceUnitPattern + @"(?![A-Za-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    internal static readonly Regex InquiryWords = new(@"价格|仓位|舱位|运价|运费|报价|查价|看看|看下|查下|查一下|报下|报一下|询价", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    internal static readonly Regex KnownPieceUnit = new(@"^" + QuoteInquiryParser.PieceUnitPattern + "$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly HashSet<string> NonAirportTokens = new(["CBM", "KGS", "DHL", "UPS", "EMS", "TNT", "AIR", "ETA", "ETD", "POD", "DDP", "DAP", "FOB", "CIF"], StringComparer.OrdinalIgnoreCase);
     public static bool IsNonAirportToken(string code) => NonAirportTokens.Contains(code);
     private static readonly Dictionary<string, string> AirportAliases = new(StringComparer.OrdinalIgnoreCase)
@@ -155,10 +155,15 @@ public static class QuoteRouteResolver
         if (pairs.Length > 1) return new(null, null);
         var match = RoutePattern.Match(content);
         if (!match.Success) return new(null, null);
-        var destination = Normalize(match.Groups["destination"].Value);
+        var rawDestination = match.Groups["destination"].Value;
+        if (IsNonAirportToken(rawDestination) || KnownPieceUnit.IsMatch(rawDestination)) return new(null, null);
+        var destination = Normalize(rawDestination);
         if (destination is null) return new(null, null);
         var rawOrigin = match.Groups["origin"].Value;
         if (rawOrigin.StartsWith('从') && rawOrigin.Length > 2) rawOrigin = rawOrigin[1..];
+        // Cargo units can occupy the origin slot of a route-like phrase ("15.67 CBM 到JFK/EWR").
+        // They are not a stated origin: ignore them instead of poisoning origin fallbacks downstream.
+        if (IsNonAirportToken(rawOrigin) || KnownPieceUnit.IsMatch(rawOrigin)) return new(null, destination);
         var origin = NormalizeOrigin(rawOrigin);
         return new(origin, destination, origin is null);
     }
