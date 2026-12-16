@@ -311,6 +311,14 @@ public static class QuoteDialogue
                 state.Fields[name] = number.ToString(CultureInfo.InvariantCulture);
         }
         if (clearService) state.Fields.Remove("server_type");
+        // Deterministic fallback: the model may return valid JSON that simply omits server_type.
+        // When the message is an unambiguous single-value direct request and no route-choice
+        // state exists, fill it from the original text so direct filtering cannot silently vanish.
+        if (!clearService && !routeOptionsUpdated && !state.RouteOptions.Active
+            && !state.Fields.ContainsKey("server_type")
+            && !QuoteRouteOptions.MayContainRestrictedAlternatives(message)
+            && QuoteRouteOptions.IsUnambiguousDirect(message))
+            state.Fields["server_type"] = "直飞";
         if (!routeOptionsUpdated && (clearService || patch.ContainsKey("server_type"))
             && !QuoteRouteOptions.MayContainRestrictedAlternatives(message)) state.RouteOptions = new();
         if (state.RouteOptions.Active) state.Fields.Remove("server_type");

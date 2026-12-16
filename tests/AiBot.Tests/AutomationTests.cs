@@ -179,6 +179,29 @@ internal static class AutomationTests
             && directFlightStep.Calls[0]["volume"].Equals(4d)
             && !directFlightStep.Calls[0].ContainsKey("delivery_time"),
             "真实直飞询价由通用报价意图放行，AI 凭原文提取木箱件数和起运地");
+        // Deterministic server_type fallback: the model may return valid JSON that omits
+        // server_type ("需要直飞价格" present in text but not in fields).
+        const string missedDirectInquiry = "CAN-FRA，22件，200KG，2.5CBM，24号货好，需要直飞价格";
+        var missedDirectStep = QuoteDialogue.Apply(new QuoteDialogueState(), missedDirectInquiry,
+            QuoteDialogue.ParseModelPatch(
+                "{\"fields\":{\"piece\":{\"value\":22,\"evidence\":\"22件\"},\"gross_weight\":{\"value\":200,\"evidence\":\"200KG\"},\"volume\":{\"value\":2.5,\"evidence\":\"2.5CBM\"}}}",
+                missedDirectInquiry));
+        check(Equals(missedDirectStep.State.Fields.GetValueOrDefault("server_type"), "直飞")
+            && missedDirectStep.Calls.Count > 0 && Equals(missedDirectStep.Calls[0]["server_type"], "直飞"),
+            "模型漏抽直飞字段时由原文确定补齐直飞，避免静默返回全部航程");
+        var negatedDirect = QuoteDialogue.Apply(new QuoteDialogueState(),
+            "CAN-FRA 2件/80kg/0.3cbm，不要直飞", new Dictionary<string, object>());
+        check(!negatedDirect.State.Fields.ContainsKey("server_type"),
+            "明确不要直飞时不补齐直飞");
+        var choiceFallbackInquiry = "PVG-FRA/AMS,49 CTNS/400 KGS/4.13 CBM，需要美元报价，直飞或者从LEJ中转的方案";
+        var choiceFallback = QuoteDialogue.Apply(new QuoteDialogueState(), choiceFallbackInquiry,
+            new Dictionary<string, object>());
+        check(!choiceFallback.Ready && choiceFallback.Question!.Contains("航程选项")
+            && choiceFallback.Calls.Count == 0,
+            "直飞或中转二选一不补单值直飞，保持追问航程选项");
+        var directFollowup = QuoteDialogue.Apply(missedDirectStep.State, "毛重改成250KG", new Dictionary<string, object>());
+        check(directFollowup.Calls.Count > 0 && Equals(directFollowup.Calls[0]["server_type"], "直飞"),
+            "后续补充信息不含直飞关键词时继承已补齐的直飞条件");
         var boxedPatch = QuoteDialogue.ParseModelPatch(
             "{\"fields\":{\"piece\":{\"value\":4,\"evidence\":\"4个加固纸箱\",\"unit_kind\":\"box\"}}}",
             "LAX，4个加固纸箱/80kg/0.3cbm");

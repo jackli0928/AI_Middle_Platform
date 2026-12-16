@@ -46,6 +46,18 @@ public static class QuoteRouteOptions
         && TransitCue.IsMatch(message) && NamedTransitPoint.IsMatch(message)
         && (DirectCue.IsMatch(message) || NamedTransitPoint.Matches(message).Count > 1);
 
+    // High-confidence single-value direct request: the message clearly asks for direct
+    // service without a negation ("不要直飞") or a choice relation ("直飞或转飞均可").
+    // Used as a deterministic fallback when the extraction model omits server_type.
+    public static bool IsUnambiguousDirect(string message)
+    {
+        if (!DirectCue.IsMatch(message)) return false;
+        if (Regex.IsMatch(message, @"(?:不要|不要求|不走|排除|不选|非)\s*直飞|直飞\s*(?:转飞|中转)\s*均可|(?:转飞|中转)\s*直飞\s*均可",
+            RegexOptions.IgnoreCase)) return false;
+        if (AlternativeCue.IsMatch(message) && TransitCue.IsMatch(message)) return false;
+        return true;
+    }
+
     public static IReadOnlyList<QuoteRouteAlternative>? ParseModelUpdate(JsonElement root, string message)
     {
         if (!root.TryGetProperty("routeOptions", out var value) || value.ValueKind != JsonValueKind.Object)
