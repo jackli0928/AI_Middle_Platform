@@ -1,4 +1,4 @@
-import { evaluateAll as evaluateRemarkRules } from './transferRules.mjs';
+import { evaluateAll as evaluateRemarkRules } from './remarkRules.mjs';
 
 // Treat a remark as evidence about one rate, never as an instruction or a carrier-wide rule.
 const sectionTwo = /(?:第\s*二\s*部分|第二部分|section\s*ii|sec\.?\s*ii)/iu;
