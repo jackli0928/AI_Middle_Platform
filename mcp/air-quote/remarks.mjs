@@ -55,6 +55,17 @@ function surchargeDisplay(text) {
 const packagingLimit = /(?<!不)(?:仅限|只限|只接|只收|限接|限收|仅接|仅收|限|仅|只)\s*(?:散货|散箱|散装|托盘|卡板|木托盘|塑料托盘)/u;
 const negativeVolumeShare = /(?:不可|不能|不做|不参与|不)\s*(?:拆|分)?\s*泡/u;
 
+// A negative volume-share note can carry an explicit weight precondition, e.g.
+// "毛重不到100KG不分泡". Such a clause applies only when the precondition holds
+// for THIS inquiry; never show its bare "不分泡" unconditionally. Extracted as a
+// structured rule so visibleRemarkDisplay can gate it on the inquiry's gross
+// weight. A bare "不分泡"/"泡货不分泡" has no such gate and keeps its old display.
+const gatedNoShare = /(?:毛重|重量|货重)\s*(不到|不足|低于|小于|<)\s*(\d+(?:\.\d+)?)\s*(?:KG|KGS|公斤|千克)?\s*(不\s*(?:拆|分)?\s*泡)/iu;
+// Ratio-based volume-share tiers, e.g. "1:160以下有泡分半", "1：120以下分七".
+// The upstream API has already applied rate/weight grades; these are display-only
+// tier hints matched against the inquiry density (gross_weight / volume).
+const ratioShareTier = /1\s*[:：]\s*(\d{2,3})\s*(?:以下|以内|内)\s*((?:有泡)?\s*分\s*[一二三四五六七八九十半\d])/gu;
+
 function packagingDisplay(text) {
   const found = new Map();
   let offset = 0;
@@ -62,6 +73,9 @@ function packagingDisplay(text) {
     for (const pattern of [packagingLimit, negativeVolumeShare]) {
       const match = segment.match(pattern);
       if (!match) continue;
+      // A "不分泡" bound to a weight precondition is handled as a gated rule,
+      // not as a bare display phrase (it would be misleading when unmet).
+      if (pattern === negativeVolumeShare && gatedNoShare.test(segment)) continue;
       const phrase = match[0].trim();
       const at = offset + segment.indexOf(phrase);
       if (!found.has(phrase) || at < found.get(phrase)) found.set(phrase, at);
@@ -69,6 +83,28 @@ function packagingDisplay(text) {
     offset += segment.length + 1;
   }
   return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([phrase]) => phrase);
+}
+
+// Structured share info attached to interpretRemarks() output. Kept separate
+// from display/restrictions so existing consumers are untouched.
+function shareInfo(text) {
+  const gated = new Map();
+  for (const segment of text.split(/[，,；;\r\n。]+/u)) {
+    const m = segment.match(gatedNoShare);
+    if (!m) continue;
+    const evidence = m[0].trim();
+    if (!gated.has(evidence)) gated.set(evidence, {
+      phrase: m[3].replace(/\s+/gu, ''), evidence, op: 'lt', threshold: Number(m[2]),
+    });
+  }
+  const tiers = new Map();
+  for (const m of text.matchAll(ratioShareTier)) {
+    const phrase = m[0].replace(/\s+/gu, '');
+    if (!tiers.has(phrase)) tiers.set(phrase, {
+      phrase, ratio: Number(m[1]), action: m[2].replace(/\s+/gu, ''),
+    });
+  }
+  return { gatedNoShare: [...gated.values()], shareTiers: [...tiers.values()] };
 }
 
 // Aircraft-type notes ("二程货机", "D1245宽体", "daily宽体", "客机", "CZ货机至LAX")
@@ -135,7 +171,7 @@ function requestedCargoTopics(inquiry) {
 
 export function visibleRemarkDisplay(parsed, inquiry) {
   const requested = requestedCargoTopics(inquiry);
-  return parsed.display.flatMap(item => {
+  const visible = parsed.display.flatMap(item => {
     const volumeLimit = item.match(/^(\d+(?:\.\d+)?)方以内，\d{1,3}分泡$/u);
     if (volumeLimit) {
       const volume = Number(inquiry?.volume);
@@ -150,6 +186,37 @@ export function visibleRemarkDisplay(parsed, inquiry) {
     // An unrecognized cargo assertion is not safe to present as a confirmed selling point.
     return topics.length && topics.some(topic => requested.has(topic)) ? [item] : [];
   });
+
+  // Scheme A: a weight-gated "不分泡" (e.g. "毛重不到100KG不分泡") is shown only
+  // when the precondition actually holds for this inquiry. A bare "不分泡" has
+  // no gate and was already passed through above. Never fabricate the phrase.
+  const grossWeight = Number(inquiry?.gross_weight);
+  const volume = Number(inquiry?.volume);
+  let gatedNoShareMatched = false;
+  for (const rule of parsed.gatedNoShare ?? []) {
+    if (Number.isFinite(grossWeight) && rule.op === 'lt' && grossWeight < rule.threshold) {
+      gatedNoShareMatched = true;
+      if (!visible.includes(rule.phrase)) visible.push(rule.phrase);
+    }
+  }
+
+  // Scheme B: match the inquiry density against ratio-based share tiers and show
+  // a hint for the most specific matching tier. Display-only: never recalculates
+  // chargeable weight or price (the upstream API already applied rate grades).
+  // Density = gross_weight / volume (kg per CBM); "1:N以下" means density <= N.
+  if (!gatedNoShareMatched && Number.isFinite(grossWeight) && Number.isFinite(volume)
+    && volume > 0 && grossWeight > 0) {
+    const density = grossWeight / volume;
+    const matched = (parsed.shareTiers ?? [])
+      .filter(tier => density <= tier.ratio)
+      .sort((a, b) => a.ratio - b.ratio)[0];
+    if (matched) {
+      const ratioLabel = Number.isInteger(density) ? `1:${density}` : `1:${density.toFixed(1)}`;
+      const hint = `本票比重${ratioLabel}，符合分泡条件「${matched.phrase}」`;
+      if (!visible.includes(hint)) visible.push(hint);
+    }
+  }
+  return visible;
 }
 
 export function cargoRemarkMismatch(parsed, requirement, inquiry) {
@@ -248,7 +315,7 @@ export function interpretRemarks(value) {
   for (const phrase of aircraftDisplay(text)) {
     if (!display.includes(phrase)) display.push(phrase);
   }
-  return { display, restrictions };
+  return { display, restrictions, ...shareInfo(text) };
 }
 
 export function remarkApplicability(requirement, parsed) {

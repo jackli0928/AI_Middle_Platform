@@ -188,4 +188,20 @@ assert.deepEqual(interpretRemarks('交重庆价格，非BSA单点确认，N').di
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('55分泡；广深交货+1'), plainInquiry),
   ['55分泡', '广深交货+1']);
 assert.deepEqual(visibleRemarkDisplay(interpretRemarks('广深交货+1'), plainInquiry), ['广深交货+1']);
+
+// Weight-gated "不分泡" and ratio-based share tiers (CAN-FRA real inquiry).
+const czShareRemark = '毛重不到100KG不分泡，重泡价格仅适用于毛重100KG以上货物，温控/冷藏货物单询，经FRA卡车中转点需要付南航文件费350元/票。带电单询,1:160以下有泡分半 1:140以下有泡分八 1：120以下分七 1：100 以下有泡分半 毛重不到100KG不分泡 托盘+2/KG';
+const czShareParsed = interpretRemarks(czShareRemark);
+// Gate unmet (200KG is not <100KG): the misleading bare "不分泡" is dropped and
+// the most specific matching tier is shown, display-only (no price recalculation).
+assert.deepEqual(visibleRemarkDisplay(czShareParsed,
+  { all_content: 'CAN-FRA 200KG/2.5CBM', gross_weight: 200, volume: 2.5, cargo_type: null }),
+  ['本票比重1:80，符合分泡条件「1：100以下有泡分半」']);
+// Gate met (80KG <100KG): show "不分泡" and suppress the conflicting tier hint.
+assert.deepEqual(visibleRemarkDisplay(czShareParsed,
+  { all_content: 'CAN-FRA 80KG/2.5CBM', gross_weight: 80, volume: 2.5, cargo_type: null }),
+  ['不分泡']);
+// Bare "不分泡" (no weight gate) still passes through unchanged.
+assert.deepEqual(visibleRemarkDisplay(interpretRemarks('泡货不分泡'),
+  { all_content: 'test', gross_weight: 200, volume: 2.5 }), ['不分泡']);
 console.log('Remark display, applicability, surcharge verbatim and final-price checks passed.');
