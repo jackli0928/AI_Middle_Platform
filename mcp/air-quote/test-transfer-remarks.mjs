@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseTransferRemarks, matchesTransferFilter, parseAmounts, parseThreshold,
-  TRANSFER_TAGS, TRANSFER_CARGOS } from './transferRemarks.mjs';
+  feeNameNear, TRANSFER_TAGS, TRANSFER_CARGOS } from './transferRemarks.mjs';
+
+// --- Unit: fee-name extraction, incl. verbs absorbed mid-phrase ---
+// A verb may sit in the middle of the matched noun phrase; strip through the
+// last verb so scene words never leak into the displayed fee name.
+assert.equal(feeNameNear('经AMS卡转另收操作费95元/票', '95元/票'), '操作费');
+assert.equal(feeNameNear('若从Swissport仓库交货需付服务费422元/文件', '422元/文件'), '服务费');
+assert.equal(feeNameNear('经CargoSpot卡转点要收卡车费280元/票', '280元/票'), '卡车费');
+assert.equal(feeNameNear('经FRA卡车中转点需要付南航文件费350元/票', '350元/票'), '南航文件费');
+// Single-character 加/另 are NOT verbs: "附加费" stays intact, bare "另收费" is vague.
+assert.equal(feeNameNear('另收附加费200元/票', '200元/票'), '附加费');
+assert.equal(feeNameNear('另收费100元/票', '100元/票'), '');
 
 // --- Unit: cleaning, multi-tag, structured amounts (real upstream samples) ---
 const s1 = '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件,若要从A地的Swissport仓库到B地的Swissport仓库，但B地是第三方卡车公司运营的，要收取1.013元/公斤的费用。null';

@@ -59,9 +59,30 @@ function dedupeByRaw(list) {
 // fallback ("610元/票 检查费用"). Vague "的费用"/"费用" is treated as no name.
 const FEE_NOUN = /[\u4e00-\u9fff]{1,6}(?:费用|费)/u;
 const VAGUE_FEE = /^(?:的|相关|其他|此|该)?费用$/u;
-// Action verbs may be greedily absorbed into a fee noun ("收取文件费");
-// strip them so only the fee name remains. Longest-first to avoid partial cuts.
-const FEE_VERB_PREFIX = /^(?:单独收取|另行收取|另外收取|需要支付|需支付|须支付|要支付|需要付|需付|须付|要付|收取|加收|另收|另计|增收|补收|收费|支付|缴纳|加|另)/u;
+// Action verbs may be absorbed into a fee noun either at the front ("收取文件费")
+// or mid-phrase ("卡转另收操作费", "交货需付服务费"). Strip through the LAST verb
+// found anywhere in the matched noun so scene words and verbs never leak into
+// the fee name. Single-character fallbacks (加/另) are deliberately excluded:
+// "附加费" must stay intact and "另收费" must be treated as a vague name.
+const FEE_VERBS = [
+  '单独收取', '另行收取', '另外收取', '需要支付', '需要收', '需支付', '须支付',
+  '要支付', '需要付', '需付', '须付', '要付', '需收', '须收', '要收',
+  '收取', '加收', '另收', '另计', '增收', '补收', '收费', '支付', '缴纳',
+];
+function stripFeeVerb(name) {
+  let cut = -1;
+  let length = 0;
+  for (const verb of FEE_VERBS) {
+    const at = name.lastIndexOf(verb);
+    // Prefer the verb ending latest in the phrase; ties keep the first (longest
+    // at the same position), so "单独收取" wins over its suffix "收取".
+    if (at >= 0 && at + verb.length > cut + length) {
+      cut = at;
+      length = verb.length;
+    }
+  }
+  return cut >= 0 ? name.slice(cut + length) : name;
+}
 export function feeNameNear(text, raw) {
   const idx = typeof text === 'string' ? text.indexOf(raw) : -1;
   if (idx < 0 || !raw) return '';
@@ -70,8 +91,9 @@ export function feeNameNear(text, raw) {
   const trailing = before.match(new RegExp(`${FEE_NOUN.source}\\s*$`, 'u'));
   const leading = after.match(new RegExp(`^\\s*(${FEE_NOUN.source})`, 'u'));
   let name = (trailing?.[0] || leading?.[1] || '').trim();
-  name = name.replace(FEE_VERB_PREFIX, '').trim();
-  return VAGUE_FEE.test(name) ? '' : name;
+  name = stripFeeVerb(name).trim();
+  if (name.length < 2 || VAGUE_FEE.test(name)) return '';
+  return name;
 }
 
 export function parseThreshold(text) {

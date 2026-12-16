@@ -223,4 +223,15 @@ assert.deepEqual(priceRemarkSceneFees(swissRemark,
 // A cargo-conditioned fee in a price remark is never displayed (already priced).
 assert.deepEqual(priceRemarkSceneFees('含有锂电池的货物，收取850/票检查费',
   { cargos: ['锂电'], transit: [], destination: 'FRA', content: '锂电' }), []);
+// Scene fees are generic: airport codes, warehouses, fee names and amounts all
+// vary with the source text — no per-scene hardcoding. Verb mid-phrase is stripped.
+assert.deepEqual(priceRemarkSceneFees('目的地为加拿大(YYZ/YUL/YVR)收取文件费150/BL',
+  { cargos: [], transit: ['ORD'], destination: 'YYZ', content: 'SZX-ORD-YYZ' }),
+  ['目的地加拿大YYZ/YUL/YVR条件 文件费150/BL']);
+assert.deepEqual(priceRemarkSceneFees('经AMS卡转另收操作费95元/票',
+  { cargos: [], transit: ['AMS'], destination: 'LGW', content: 'PVG-AMS-LGW' }),
+  ['AMS条件 操作费95元/票']);
+assert.deepEqual(priceRemarkSceneFees('经CargoSpot卡转点要收卡车费280元/票',
+  { cargos: [], transit: [], destination: 'LEJ', content: '经CargoSpot卡转点' }),
+  ['CargoSpot条件 卡车费280元/票']);
 console.log('Remark display, applicability, surcharge verbatim and final-price checks passed.');
