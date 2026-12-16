@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildRules, evaluate, evaluateAll, canonicalCargo } from './transferRules.mjs';
+import { extractSlotsFromRemarks } from './transferRemarks.mjs';
+
+// ---- Golden cases: real note -> expected rule -> expected evaluation ----
+// Cases are data-driven; adding a new note/variant does not change test logic.
+const golden = [
+  {
+    id: 'deny-cargo-line-match',
+    note: '经ORD卡转不收带电的货物null',
+    expect: { subject: '带电', action: 'exclude', confidence: 'high' },
+    contexts: [
+      { name: '带电+同线路', ctx: { cargos: ['带电'], transit: ['ORD'] }, want: { exclude: true } },
+      { name: '带电+异线路', ctx: { cargos: ['带电'], transit: ['CDG'] }, want: { exclude: false } },
+      { name: '普货+同线路', ctx: { cargos: ['普货'], transit: ['ORD'] }, want: { exclude: false } },
+    ],
+  },
+  {
+    id: 'surcharge-cargo-inherited',
+    note: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用null',
+    expect: { subject: '锂电', action: 'surcharge', confidence: 'high' },
+    contexts: [
+      { name: '锂电询价', ctx: { cargos: ['锂电'], transit: [] }, want: { surcharge: ['610元/票'] } },
+      { name: '普货询价', ctx: { cargos: ['普货'], transit: [] }, want: { surcharge: [] } },
+    ],
+  },
+  {
+    id: 'multi-tag-amounts',
+    note: '含有锂电池的货物，国外卡车会单独收取610元/票检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件null',
+    expect: { subject: '锂电', action: 'surcharge' },
+    contexts: [
+      { name: '锂电多金额', ctx: { cargos: ['锂电'], transit: [] },
+        want: { surchargeIncludes: ['610元/票', '422元/文件'] } },
+    ],
+  },
+  {
+    id: 'variant-deny-no-airport',
+    note: '不收电子烟null',
+    expect: { subject: '电子烟', action: 'exclude', confidence: 'high' },
+    contexts: [
+      { name: '电子烟询价', ctx: { cargos: ['电子烟'], transit: [] }, want: { exclude: true } },
+      { name: '普货询价', ctx: { cargos: ['普货'], transit: [] }, want: { exclude: false } },
+    ],
+  },
+  {
+    id: 'low-confidence-notice',
+    note: '延误通知，须在截关前送达null',
+    expect: { action: 'notice' },
+    contexts: [
+      { name: '提示不排除不收费', ctx: { cargos: ['普货'], transit: [] }, want: { exclude: false, surcharge: [] } },
+    ],
+  },
+];
+
+// Phase 1: note -> slots -> rules structure assertions.
+for (const g of golden) {
+  const extracted = extractSlotsFromRemarks(g.note);
+  assert.equal(extracted.cleaned.includes('null'), false, `${g.id}: trailing null stripped`);
+  const built = buildRules(g.note);
+  const matching = built.rules.find(r => r.action === g.expect.action);
+  assert.ok(matching, `${g.id}: expected rule action ${g.expect.action}, got ${built.rules.map(r => r.action).join(',')}`);
+  if (g.expect.subject)
+    assert.equal(matching.condition.cargo, g.expect.subject, `${g.id}: subject canonical`);
+  if (g.expect.confidence)
+    assert.equal(matching.confidence, g.expect.confidence, `${g.id}: confidence`);
+}
+
+// Phase 2: rule + context -> evaluation assertions.
+for (const g of golden) {
+  const built = buildRules(g.note);
+  for (const c of g.contexts) {
+    const outcome = evaluateAll(g.note, c.ctx);
+    if (c.want.exclude !== undefined)
+      assert.equal(outcome.exclude, c.want.exclude, `${g.id}/${c.name}: exclude`);
+    if (c.want.surcharge !== undefined)
+      assert.deepEqual(outcome.surcharge, c.want.surcharge, `${g.id}/${c.name}: surcharge`);
+    if (c.want.surchargeIncludes)
+      for (const amount of c.want.surchargeIncludes)
+        assert.ok(outcome.surcharge.includes(amount), `${g.id}/${c.name}: includes ${amount}`);
+  }
+}
+
+// Phase 3: evaluate() is pure and tolerates missing fields.
+assert.deepEqual(evaluate(null, {}), { exclude: false, surcharge: [], explain: [], confidence: undefined }, 'null rule tolerated');
+const rule = buildRules('经ORD卡转不收带电null').rules[0];
+const snapshot = JSON.stringify(rule);
+evaluate(rule, { cargos: ['带电'], transit: ['ORD'] });
+assert.equal(JSON.stringify(rule), snapshot, 'evaluate does not mutate rule');
+assert.equal(canonicalCargo(['含锂电池']), '锂电', 'specific cargo wins over broad token');
+
+// ---- Integration: MCP server applies rule exclusion end-to-end ----
+const server = fileURLToPath(new URL('./server.mjs', import.meta.url));
+const preload = pathToFileURL(fileURLToPath(new URL('./capture-fetch.mjs', import.meta.url))).href;
+const child = spawn(process.execPath, ['--import', preload, server], {
+  env: { ...process.env, AIR_QUOTE_PL_KEY: 'diagnostic-only' }, stdio: ['pipe', 'pipe', 'pipe'],
+});
+const output = [];
+child.stdout.on('data', d => output.push(d.toString()));
+const snapshotQuotes = [
+  { company_code: 'CZ', line: 'CAN-ORD-MST', price: '34.79', price_unit: 'CNY/KG', weight_grade: '+1000',
+    tran_remarks: '经ORD卡转不收带电的货物null' },
+  { company_code: 'TK', line: 'CAN-IST-MST', price: '40', price_unit: 'CNY/KG', weight_grade: '+300',
+    tran_remarks: '经CDG转运null' },
+];
+const call = (id, cargoType, content) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'filter_air_quote_result', arguments: { destination: 'MST', piece: 5, gross_weight: 1000, volume: 6,
+    cargo_type: cargoType, all_content: content, snapshot_quotes: snapshotQuotes, snapshot_filter: {} } } }) + '\n';
+child.stdin.write(call('battery', '带电', '带电货物到MST'));
+child.stdin.write(call('general', '普货', '普货到MST'));
+child.stdin.end();
+const exitCode = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+assert.equal(exitCode, 0);
+const replies = output.join('').trim().split('\n').map(JSON.parse);
+const data = id => JSON.parse(replies.find(r => r.id === id).result.content[0].text);
+const batteryReply = data('battery').customerReply || '';
+const generalReply = data('general').customerReply || '';
+assert.ok(batteryReply.includes('未展示') || data('battery').status === 'no_quotes',
+  'battery inquiry excludes ORD-denied rate');
+assert.ok(generalReply.includes('CZ'), 'general inquiry keeps ORD rate');
+
+console.log('Transfer rules: golden cases, purity, scope/cargo gating and MCP exclusion passed.');

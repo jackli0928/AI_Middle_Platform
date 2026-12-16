@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { customerCargoRequirement, interpretRemarks, remarkApplicability,
   visibleRemarkDisplay, cargoRemarkMismatch } from './remarks.mjs';
 import { parseTransferRemarks, matchesTransferFilter, TRANSFER_TAGS, TRANSFER_CARGOS } from './transferRemarks.mjs';
+import { evaluateAll as evaluateTransferRules } from './transferRules.mjs';
 
 const endpoint = 'https://new.keytong.com/priceListAPI/findPriceInfors';
 const noQuotes = { status: 'no_quotes', customerReply: '运价系统未匹配到运价，请咨询航线获取价格，谢谢！', quotes: [] };
@@ -360,6 +361,28 @@ function airportCode(value) {
     : '';
 }
 
+// Inquiry cargo tokens for rule evaluation. Confirmed cargo_type wins; the
+// customer text is scanned only for tokens the vocabulary knows, and negative
+// statements ("不带电","无电池") suppress the matching positive token.
+function inquiryCargos(body) {
+  const cargos = [];
+  const confirmed = displayText(body?.cargo_type);
+  if (confirmed) cargos.push(confirmed);
+  const text = displayText(body?.all_content);
+  for (const cargo of TRANSFER_CARGOS) {
+    if (!text.includes(cargo)) continue;
+    const negated = new RegExp(`(?:不|无|非|没有)\\s*(?:含\\s*)?${cargo}`, 'u').test(text);
+    if (!negated && !cargos.includes(cargo)) cargos.push(cargo);
+  }
+  return cargos;
+}
+
+// Transit airports of one rate row, derived from its own line only.
+function lineTransits(quote) {
+  const stops = displayText(quote?.line).split(/->|[\-–—→]/u).map(x => airportCode(x)).filter(Boolean);
+  return stops.length > 2 ? stops.slice(1, -1) : [];
+}
+
 function flightType(quote, stops) {
   for (const value of [quote.server_type, quote.service_type]) {
     if (value === '直飞') return '直飞';
@@ -520,13 +543,26 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   if ((requirement.active || body.cargo_type === '温控') && !applicable.length)
     return result({ status: 'no_quotes', customerReply: '上游已返回运价，但备注中没有可确认符合本票货物条件的价格；请补充具体分类或与航线确认。',
       quotes: rawQuotes, ...extra });
+
+  // L4: apply high-confidence transfer-note rules to this inquiry. This is an
+  // additional local filter layered on top of the existing cargo/snapshot
+  // filters; it never sends anything upstream. Base-rate-only bypasses rules.
+  const ruleContextFor = quote => ({ cargos: inquiryCargos(body), transit: lineTransits(quote) });
+  const ruleApplicable = body.base_rate_only ? applicable
+    : applicable.filter(quote => !evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)).exclude);
+  const excludedByRule = applicable.length - ruleApplicable.length;
+  if (excludedByRule && !ruleApplicable.length)
+    return result({ status: 'no_quotes', customerReply: '已查到运价，但中转备注明确不适用于本票货物或线路，本次未展示这些价格；可调整货物条件或与航线确认。',
+      quotes: rawQuotes, localFilter: { excludedByTransferRule: excludedByRule }, ...extra });
+
   if ((snapshotFilter?.planLimit === 1 || snapshotFilter?.lowestOnly)
     && new Set(applicable.filter(quote => displayText(quote?.price)
     && Number.isFinite(Number(quote.price))).map(quote =>
     quotePriceUnit(quote).replace(/\s+/g, '').toUpperCase())).size > 1)
     return result({ status: 'no_quotes', customerReply: '本次报价包含不同价格单位，无法直接比较最低价；请指定要比较的币种和计价单位。',
       quotes: rawQuotes, defaultExpiryDate: expiry, ...extra });
-  const customerReply = formatQuoteReply(body, applicable, expiry, snapshotFilter?.planLimit ?? 3);
+  const customerReply = formatQuoteReply(body, ruleApplicable, expiry, snapshotFilter?.planLimit ?? 3,
+    ruleContextFor, excludedByRule);
   if (customerReply === null) return result({ ...noQuotes, quotes: rawQuotes, ...extra });
   if (!customerReply) return result({ status: 'unexpected_response', ...extra }, true);
   return result({ status: 'quoted', customerReply, quotes: rawQuotes,
@@ -604,7 +640,7 @@ function formatPlan({ label, rows }, index) {
   return [title, ...details].join('  \n');
 }
 
-function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
+function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3, ruleContextFor = null, excludedByRule = 0) {
   const plans = new Map();
   const ratio = body.gross_weight / body.volume;
   const chargeableWeight = Math.max(body.gross_weight, Number((body.volume * 167).toPrecision(15)));
@@ -642,10 +678,18 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
       plans.set(key, plan);
     }
     const frequency = displayText(quote.frequency);
+    // L4 display: show a concise, evidence-based summary when a rule matched
+    // this inquiry (e.g. "锂电加收 610元/票"), otherwise fall back to cleaned
+    // verbatim text so no information is lost.
+    const ruleEval = ruleContextFor ? evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)) : null;
+    const matchedCargo = inquiryCargos(body).find(c => ['锂电', '带电', '电池', '电子烟', '危险品'].includes(c));
+    const transferRemark = ruleEval && ruleEval.surcharge.length
+      ? `${matchedCargo ? matchedCargo + '加收 ' : ''}${ruleEval.surcharge.join('、')}`
+      : parseTransferRemarks(quote?.tran_remarks).cleaned;
     plan.rows.push({
       text: formatQuoteLine(quote, displayedPrice.text),
       remark: visibleRemarkDisplay(interpretRemarks(quote.fees_remarks), body).map(displayText).join('；'),
-      transferRemark: parseTransferRemarks(quote?.tran_remarks).cleaned,
+      transferRemark,
       schedule: availability || (frequency && `频率 ${frequency}`),
       effectiveAt: displayText(quote.effect_time),
       expiry: quoteExpiryDate(quote, fallbackExpiryDate),
@@ -672,7 +716,9 @@ function formatQuoteReply(body, quotes, fallbackExpiryDate, planLimit = 3) {
     const heading = `**空运报价｜${origin} → ${destination}**`;
     return [`${heading}  \n${cargo}`, ...displayedPlans.map(formatPlan)].join('\n\n');
   });
-  return [...blocks, '以上为参考报价，实际舱位情况请与航线确认·'].join('\n\n');
+  const footer = '以上为参考报价，实际舱位情况请与航线确认·';
+  const exclusionNote = excludedByRule ? `另有 ${excludedByRule} 条报价因中转备注不适用本票货物或线路未展示。` : '';
+  return [...blocks, exclusionNote, footer].filter(Boolean).join('\n\n');
 }
 
 async function quote(args) {

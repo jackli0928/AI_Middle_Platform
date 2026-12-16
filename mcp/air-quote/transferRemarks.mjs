@@ -71,12 +71,18 @@ export function cleanTransferRemarks(raw) {
     .trim();
 }
 
+// L0: generic clause splitting. Commas are included because narrative transfer
+// notes use them as the dominant separator. Thousands separators (1,013) and
+// decimals are protected before splitting so amounts never break apart.
+const THOUSANDS_GUARD = '\u0000';
 export function splitSegments(cleaned) {
   if (!cleaned) return [];
   return cleaned
     .normalize('NFKC')
-    .split(/[\r\n。；;]|(?<=\S)(?=\d{1,2}[.、](?!\d)\s*\S)/u)
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, THOUSANDS_GUARD)
+    .split(/[\r\n。；;，,]|(?<=\S)(?=\d{1,2}[.、](?!\d)\s*\S)/u)
     .map(s => s.trim().replace(/^\d{1,2}[.、](?!\d)\s*/u, '').trim())
+    .map(s => s.replaceAll(THOUSANDS_GUARD, ','))
     .filter(s => s.length > 1 && !/^注[：:]?$/.test(s));
 }
 
@@ -108,6 +114,113 @@ export function parseTransferRemarks(raw) {
     cargos: allCargos,
     amounts: segments.flatMap(s => s.amounts),
   };
+}
+
+// ---- L1: generic slot extraction ----
+// Business vocabulary is kept in extensible pattern tables; the slot structure
+// (scope / subject / polarity / action / amount / evidence / confidence) is
+// grammatical and does not encode any specific remark. Adding a new cargo or
+// fee word only extends a table, never L2/L3 logic.
+
+// Extensible vocabulary: add entries here, not in rule evaluation.
+export const SLOT_VOCAB = {
+  cargo: CARGOS,
+  deny: ['不收', '不接', '不承运', '不接受', '拒收', '禁运', '暂不收', '不可接', '不可收', '禁止'],
+  only: ['仅收', '仅接', '只收', '只接', '仅限', '只限', '仅承运'],
+  allow: ['可收', '可接', '能收', '能接', '接受', '承运', '可走'],
+  surcharge: ['收取', '加收', '另收', '另计', '收费', '费用为', '加收', '加：', '加:'],
+  notice: ['延误', '通知', '知悉', '注意', '告知', '请各位', '加强检查', '加强'],
+  scope: ['中转', '转运', '卡转', '卡车', '卡车线路', '卡转点', '到达站', '仓库', '路径'],
+};
+const listPattern = words => words.length ? new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'), 'iu') : null;
+const vocabPattern = {
+  deny: listPattern(SLOT_VOCAB.deny),
+  only: listPattern(SLOT_VOCAB.only),
+  allow: listPattern(SLOT_VOCAB.allow),
+  surcharge: listPattern(SLOT_VOCAB.surcharge),
+  notice: listPattern(SLOT_VOCAB.notice),
+  scope: listPattern(SLOT_VOCAB.scope),
+  cargo: listPattern(SLOT_VOCAB.cargo),
+};
+const AIRPORT_CODE = /\b[A-Z]{3}\b/gu;
+const CONDITION_HINT = /若|如果|如要|如从|除非|但\b|但是|须在|需在|超过|以上|以下/u;
+const GENERIC_SUBJECT = /([\u4e00-\u9fff]{2,10}?)的货物/gu;
+
+// Extracts seven slots from one segment. Scope captures where a rule applies
+// (transit codes / warehouse names / thresholds); subject captures what it
+// applies to; polarity + action derive the rule kind; confidence gates whether
+// the rule may force a destructive decision (exclude) downstream.
+export function extractSlots(segment) {
+  const text = typeof segment === 'string' ? segment : segment?.text ?? '';
+  if (!text) return null;
+  const hits = {};
+  for (const [key, pattern] of Object.entries(vocabPattern))
+    hits[key] = pattern ? [...new Set(text.match(pattern) ?? [])] : [];
+
+  const transits = [...new Set(text.match(AIRPORT_CODE) ?? [])];
+  const warehouses = [...new Set(
+    (text.match(/\b[A-Z][A-Za-z]{2,}\b/gu) ?? []).filter(w => !transits.includes(w)) )];
+  const thresholds = [];
+  for (const match of text.matchAll(thresholdPattern)) {
+    const g = match.groups || {};
+    if (g.side) thresholds.push({ value: Number(g.value), unit: g.unit.toUpperCase(), side: g.side, raw: match[0].trim() });
+  }
+
+  const subjects = [...new Set(hits.cargo)];
+  for (const match of text.matchAll(GENERIC_SUBJECT)) {
+    const candidate = match[1].trim();
+    // A generic subject must not swallow surrounding polarity/scope words
+    // (e.g. "卡转不收带电的货物" is not a cargo name).
+    const noisy = [hits.deny, hits.only, hits.allow, hits.scope].some(list => list.some(w => candidate.includes(w)));
+    if (!noisy && candidate.length >= 2 && !subjects.includes(candidate)) subjects.push(candidate);
+  }
+
+  const polarity = hits.deny.length ? 'deny'
+    : hits.only.length ? 'only'
+    : hits.allow.length ? 'allow'
+    : CONDITION_HINT.test(text) ? 'conditional' : 'neutral';
+  const amounts = parseAmounts(text);
+  // A priced amount with a billing unit (元/票, 元/文件, 元/公斤) is a fee even
+  // without an explicit verb ("文件费422元/文件"). This is a generic signal,
+  // independent of any particular fee noun.
+  const pricedFee = amounts.some(a => a.per && /元|美元|美金|%/u.test(a.unit));
+  const action = hits.deny.length || hits.only.length ? 'exclude'
+    : hits.surcharge.length || pricedFee ? 'surcharge'
+    : hits.notice.length ? 'notice' : 'none';
+  const hasCondition = polarity !== 'neutral' || thresholds.length > 0;
+  const high = hasCondition && subjects.length > 0
+    && (action === 'exclude' || (action === 'surcharge' && amounts.length > 0));
+
+  return {
+    scope: { transits, warehouses, thresholds, keywords: hits.scope },
+    subject: subjects,
+    polarity,
+    action,
+    amount: amounts,
+    evidence: text,
+    confidence: high ? 'high' : 'low',
+  };
+}
+
+export function extractSlotsFromRemarks(raw) {
+  const parsed = parseTransferRemarks(raw);
+  const slots = parsed.segments.map(segment => extractSlots(segment)).filter(Boolean);
+  // L1 discourse propagation: a clause that introduces a subject (e.g. "含锂电池的货物")
+  // carries it forward to following clauses that state the action ("收取610元/票")
+  // but omit the subject. This is a generic coreference rule, not a per-remark hack.
+  let carriedSubject = [];
+  for (const slot of slots) {
+    if (slot.subject.length) carriedSubject = slot.subject;
+    else if (carriedSubject.length) {
+      slot.subject = [...carriedSubject];
+      slot.inheritedSubject = true;
+      const hasCondition = slot.polarity !== 'neutral' || slot.scope.thresholds.length > 0
+        || slot.scope.transits.length > 0 || slot.scope.warehouses.length > 0;
+      slot.confidence = (hasCondition || slot.action === 'surcharge' || slot.action === 'exclude')
+        && slot.amount.length > 0 ? 'high' : slot.confidence;
+    }
+  }
+  return { cleaned: parsed.cleaned, slots };
 }
 
 // Three-dimension filter (categories + cargos + keywords), OR within a dimension,
