@@ -288,11 +288,16 @@ function resolveClause(clauseText) {
   let carriedSubject = [];
   let sceneActive = false;
   let carriedSceneLabel = '';
+  // Scene anchors (warehouse names / route keywords) must travel with the
+  // scene so a following action clause ("要收取1.013元/公斤的费用") carries
+  // the scope needed for the inquiry to verify whether it touched the scene.
+  let carriedSceneScope = { warehouses: [], keywords: [] };
   for (const slot of segments.map(s => extractSlots(s)).filter(Boolean)) {
     if (slot.subject.length) {
       carriedSubject = slot.subject;
       sceneActive = false;
       carriedSceneLabel = '';
+      carriedSceneScope = { warehouses: [], keywords: [] };
       slot.conditionType = 'cargo';
       slot.conditionLabel = '';
     } else if (startsScene(slot)) {
@@ -301,10 +306,17 @@ function resolveClause(clauseText) {
       const label = sceneLabel(slot);
       if (label) carriedSceneLabel = label;
       slot.conditionLabel = label || carriedSceneLabel;
+      carriedSceneScope = {
+        warehouses: [...new Set([...carriedSceneScope.warehouses, ...slot.scope.warehouses])],
+        keywords: [...new Set([...carriedSceneScope.keywords, ...slot.scope.keywords])],
+      };
       if (slot.action === 'surcharge' && slot.amount.length) slot.confidence = 'high';
     } else if (sceneActive && (slot.action === 'surcharge' || slot.action === 'exclude')) {
       slot.conditionType = 'scope';
       slot.conditionLabel = sceneLabel(slot) || carriedSceneLabel;
+      // Inherit scene anchors so this fee can be matched against the inquiry.
+      slot.scope.warehouses = [...new Set([...slot.scope.warehouses, ...carriedSceneScope.warehouses])];
+      slot.scope.keywords = [...new Set([...slot.scope.keywords, ...carriedSceneScope.keywords])];
       if (slot.amount.length) slot.confidence = 'high';
     } else if (carriedSubject.length) {
       slot.subject = [...carriedSubject];

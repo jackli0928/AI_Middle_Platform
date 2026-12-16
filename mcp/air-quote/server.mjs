@@ -548,7 +548,7 @@ function renderResult(body, rawQuotes, expiry, requestParameters, snapshotFilter
   // additional local filter layered on top of the existing cargo/snapshot
   // filters; it never sends anything upstream. Base-rate-only bypasses rules.
   const ruleContextFor = quote => ({ cargos: inquiryCargos(body), transit: lineTransits(quote),
-    destination: airportCode(body.destination) });
+    destination: airportCode(body.destination), content: displayText(body.all_content) });
   const ruleApplicable = body.base_rate_only ? applicable
     : applicable.filter(quote => !evaluateTransferRules(quote?.tran_remarks, ruleContextFor(quote)).exclude);
   const excludedByRule = applicable.length - ruleApplicable.length;

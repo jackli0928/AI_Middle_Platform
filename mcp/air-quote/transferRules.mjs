@@ -87,6 +87,27 @@ function scopeMatches(rule, context) {
   return true;
 }
 
+// A scope-conditioned surcharge is DISPLAYED only when the inquiry can be
+// shown to touch that scene. Evidence is verified by anchor type:
+//   - destinations -> context.destination, transits -> context.transit
+//     (both already verified above by scopeMatches; reaching here means hit)
+//   - warehouses / route keywords (operational scenes with no airport code,
+//     e.g. Swissport card transfer / warehouse) -> inquiry verbatim content
+// A scene with no verifiable anchor cannot be proven by the inquiry => omit.
+// This is display gating only; it never changes exclusion or pricing.
+function scopeFeeVisible(rule, context) {
+  const scope = rule.scope || {};
+  if ((scope.destinations || []).length || (scope.transits || []).length) return true;
+  const anchors = [...(scope.warehouses || []), ...(scope.keywords || [])]
+    .filter(Boolean).map(x => String(x));
+  if (!anchors.length) return false;
+  const content = String(context.content || '');
+  if (!content) return false;
+  const norm = s => s.normalize('NFKC').toLocaleLowerCase();
+  const text = norm(content);
+  return anchors.some(a => text.includes(norm(a)));
+}
+
 // L3: pure evaluate. Never mutates rule/context, never throws on missing data.
 // Returns exactly { exclude, surcharge, explain, confidence }.
 // Only high-confidence rules can force exclude or claim a surcharge amount.
@@ -109,6 +130,9 @@ export function evaluate(rule, context = {}) {
     result.exclude = true;
     result.explain.push(rule.evidence);
   } else if (rule.action === 'surcharge' && rule.surcharge.length) {
+    // Scope fees need inquiry-side evidence that the scene was touched;
+    // cargo fees keep their existing cargo gate and are unaffected.
+    if (isScopeFee && !scopeFeeVisible(rule, context)) return result;
     result.surcharge = rule.surcharge.map(s => s.raw);
     result.surchargeItems = rule.surcharge.map(s => ({
       raw: s.raw,

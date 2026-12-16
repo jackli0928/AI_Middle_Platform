@@ -32,7 +32,7 @@ const golden = [
     note: '含有锂电池的货物，国外卡车会单独收取610元/票检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件null',
     expect: { subject: '锂电', action: 'surcharge' },
     contexts: [
-      { name: '锂电多金额', ctx: { cargos: ['锂电'], transit: [] },
+      { name: '锂电多金额', ctx: { cargos: ['锂电'], transit: [], content: '走Swissport卡车线路' },
         want: { surchargeIncludes: ['610元/票', '422元/文件'] } },
     ],
   },
@@ -44,11 +44,16 @@ const golden = [
     note: '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件,若要从A地的Swissport仓库到B地的Swissport仓库，但B地是第三方卡车公司运营的，要收取1.013元/公斤的费用null',
     expect: { subject: '锂电', action: 'surcharge' },
     contexts: [
-      { name: '带电三费分类', ctx: { cargos: ['带电'], transit: [] },
+      { name: '带电三费分类-询价提及场景', ctx: { cargos: ['带电'], transit: [], destination: 'MST',
+          content: '经Swissport卡转点转运，B地第三方卡车仓库' },
         want: { typeMap: { '610元/票': 'cargo', '422元/文件': 'scope', '1.013元/公斤': 'scope' },
           labels: { '422元/文件': 'Swissport', '1.013元/公斤': 'Swissport' } } },
-      { name: '普货只留线路费', ctx: { cargos: ['普货'], transit: [] },
+      { name: '普货只留线路费-询价提及场景', ctx: { cargos: ['普货'], transit: [], destination: 'MST',
+          content: '经Swissport卡转点转运' },
         want: { surcharge: ['422元/文件', '1.013元/公斤'] } },
+      { name: '带电询价无场景词-仅货型费', ctx: { cargos: ['带电'], transit: ['PKX', 'LHR'],
+          destination: 'MST', content: 'CAN-MST，22件，550KG，带电货物' },
+        want: { surcharge: ['610元/票'] } },
     ],
   },
   {
@@ -175,8 +180,11 @@ child.stdin.write(call('lithium', '锂电', '锂电货物到MST'));
 const mixedNote = '含有锂电池的货物，国外卡车会单独收取610元/票 检查费用,红色卡转点Swissport卡车线路T1文件费422元/文件,若要从A地的Swissport仓库到B地的Swissport仓库，但B地是第三方卡车公司运营的，要收取1.013元/公斤的费用null';
 const mixedQuotes = [{ company_code: 'CZ', line: 'CAN-PKX-MST', price: '28', price_unit: 'CNY/KG',
   weight_grade: '+500', tran_remarks: mixedNote }];
-child.stdin.write(call('mixed-battery', '带电', '带电货物到MST', mixedQuotes));
-child.stdin.write(call('mixed-general', '普货', '普货到MST', mixedQuotes));
+// Same note, different inquiry scenes: scene fees must be gated by whether
+// the inquiry text actually touches the warehouse/card-transfer scene.
+child.stdin.write(call('mixed-battery', '带电', '经Swissport卡转点转运，带电货物到MST', mixedQuotes));
+child.stdin.write(call('mixed-general', '普货', '经Swissport卡转点转运，普货到MST', mixedQuotes));
+child.stdin.write(call('mixed-battery-noscene', '带电', 'CAN-MST，22件，550KG，带电货物', mixedQuotes));
 // Real SZX-YYZ note with three numbered dimensions. Destination fee 150/BL
 // must show on a YYZ inquiry even though YYZ is the terminal, not a transit.
 const yyzNote = '注：1.经ORD卡转不收电子烟 2.含有锂电池的货物，国外卡车会单独收取610元/票检查费用 3. 目的地为加拿大(YYZ/YUL/YVR)收取文件费150/BLnull';
@@ -228,6 +236,14 @@ assert.ok(mixedGeneralReply.includes('Swissport条件') && mixedGeneralReply.inc
   'mixed note: general inquiry keeps route-conditioned fees with fee name');
 assert.ok(!mixedGeneralReply.includes('610元/票') && !mixedGeneralReply.includes('带电加收'),
   'mixed note: general inquiry does not show cargo surcharge');
+// Scene gating: the same note shows ONLY the cargo fee when the inquiry text
+// never touches the Swissport warehouse/card-transfer scene.
+const mixedNosceneReply = data('mixed-battery-noscene').customerReply || '';
+assert.ok(mixedNosceneReply.includes('带电加收 检查费用610元/票'),
+  'scene gate: cargo fee still shown when inquiry has no scene words');
+assert.ok(!mixedNosceneReply.includes('422元/文件') && !mixedNosceneReply.includes('1.013元/公斤')
+  && !mixedNosceneReply.includes('Swissport'),
+  'scene gate: route-scene fees suppressed when inquiry never touches the scene');
 
 // Numbered three-dimension note: a destination fee is shown on a YYZ inquiry
 // (YYZ is the terminal, not a transit), suppressed on a non-matching AMS
