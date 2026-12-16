@@ -196,7 +196,7 @@ const czShareParsed = interpretRemarks(czShareRemark);
 // the most specific matching tier is shown, display-only (no price recalculation).
 assert.deepEqual(visibleRemarkDisplay(czShareParsed,
   { all_content: 'CAN-FRA 200KG/2.5CBM', gross_weight: 200, volume: 2.5, cargo_type: null }),
-  ['本票比重1:80，符合分泡条件「1：100以下有泡分半」']);
+  ['1：100以下有泡分半']);
 // Gate met (80KG <100KG): show "不分泡" and suppress the conflicting tier hint.
 assert.deepEqual(visibleRemarkDisplay(czShareParsed,
   { all_content: 'CAN-FRA 80KG/2.5CBM', gross_weight: 80, volume: 2.5, cargo_type: null }),

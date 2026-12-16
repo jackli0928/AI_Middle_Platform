@@ -211,9 +211,9 @@ export function visibleRemarkDisplay(parsed, inquiry) {
       .filter(tier => density <= tier.ratio)
       .sort((a, b) => a.ratio - b.ratio)[0];
     if (matched) {
-      const ratioLabel = Number.isInteger(density) ? `1:${density}` : `1:${density.toFixed(1)}`;
-      const hint = `本票比重${ratioLabel}，符合分泡条件「${matched.phrase}」`;
-      if (!visible.includes(hint)) visible.push(hint);
+      // Show the matched tier verbatim only — no extra explanation, so a remark
+      // stays short ("备注：1：100以下有泡分半").
+      if (!visible.includes(matched.phrase)) visible.push(matched.phrase);
     }
   }
   return visible;
