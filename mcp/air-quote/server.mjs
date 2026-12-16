@@ -648,20 +648,27 @@ function formatPlan({ label, rows }, index) {
 function transferRemarkDisplay(ruleEval, body) {
   const items = ruleEval?.surchargeItems || [];
   if (!items.length) return '';
+  // Show the fee name together with the amount ("文件费150/BL"), not a bare
+  // number. Named items key on feeName+raw so two distinct fees sharing an
+  // amount are not collapsed; unnamed items fall back to the raw amount.
+  const feeText = i => i.feeName ? `${i.feeName}${i.raw}` : i.raw;
   const parts = [];
   const cargoItems = items.filter(i => i.type !== 'scope');
   const scopeItems = items.filter(i => i.type === 'scope');
   if (cargoItems.length) {
     const matchedCargo = inquiryCargos(body).find(c => ['锂电', '带电', '电池', '电子烟', '危险品'].includes(c))
       || cargoItems[0].cargo;
-    parts.push(`${matchedCargo ? matchedCargo + '加收 ' : ''}${[...new Set(cargoItems.map(i => i.raw))].join('、')}`);
+    const named = [...new Map(cargoItems.map(i => [`${i.feeName}|${i.raw}`, feeText(i)])).values()];
+    parts.push(`${matchedCargo ? matchedCargo + '加收 ' : ''}${named.join('、')}`);
   }
   const byLabel = new Map();
   for (const item of scopeItems) {
     const label = item.label || '线路';
-    byLabel.set(label, [...(byLabel.get(label) || []), item.raw]);
+    const bucket = byLabel.get(label) || new Map();
+    bucket.set(`${item.feeName}|${item.raw}`, feeText(item));
+    byLabel.set(label, bucket);
   }
-  for (const [label, raws] of byLabel) parts.push(`${label}条件 ${[...new Set(raws)].join('、')}`);
+  for (const [label, bucket] of byLabel) parts.push(`${label}条件 ${[...bucket.values()].join('、')}`);
   return parts.join('；');
 }
 

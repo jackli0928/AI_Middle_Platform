@@ -53,6 +53,27 @@ function dedupeByRaw(list) {
   return list.filter(x => !seen.has(x.raw) && seen.add(x.raw));
 }
 
+// Fee name = a Chinese noun phrase ending in 费/费用 adjacent to an amount.
+// Generic grammar signal, not a business word list: 文件费, 检查费用, 操作费,
+// 报关费... all match by shape. Preceding noun wins; following noun is the
+// fallback ("610元/票 检查费用"). Vague "的费用"/"费用" is treated as no name.
+const FEE_NOUN = /[\u4e00-\u9fff]{1,6}(?:费用|费)/u;
+const VAGUE_FEE = /^(?:的|相关|其他|此|该)?费用$/u;
+// Action verbs may be greedily absorbed into a fee noun ("收取文件费");
+// strip them so only the fee name remains. Longest-first to avoid partial cuts.
+const FEE_VERB_PREFIX = /^(?:单独收取|另行收取|另外收取|收取|加收|另收|另计|增收|补收|收费|支付|缴纳|加|另)/u;
+export function feeNameNear(text, raw) {
+  const idx = typeof text === 'string' ? text.indexOf(raw) : -1;
+  if (idx < 0 || !raw) return '';
+  const before = text.slice(Math.max(0, idx - 12), idx);
+  const after = text.slice(idx + raw.length, idx + raw.length + 12);
+  const trailing = before.match(new RegExp(`${FEE_NOUN.source}\\s*$`, 'u'));
+  const leading = after.match(new RegExp(`^\\s*(${FEE_NOUN.source})`, 'u'));
+  let name = (trailing?.[0] || leading?.[1] || '').trim();
+  name = name.replace(FEE_VERB_PREFIX, '').trim();
+  return VAGUE_FEE.test(name) ? '' : name;
+}
+
 export function parseThreshold(text) {
   for (const match of text.matchAll(thresholdPattern)) {
     const g = match.groups || {};
@@ -205,7 +226,7 @@ export function extractSlots(segment) {
     : hits.only.length ? 'only'
     : hits.allow.length ? 'allow'
     : CONDITION_HINT.test(text) ? 'conditional' : 'neutral';
-  const amounts = parseAmounts(text);
+  const amounts = parseAmounts(text).map(a => ({ ...a, feeName: feeNameNear(text, a.raw) }));
   // A priced amount with a billing unit (元/票, 元/文件, 元/公斤) is a fee even
   // without an explicit verb ("文件费422元/文件"). This is a generic signal,
   // independent of any particular fee noun.

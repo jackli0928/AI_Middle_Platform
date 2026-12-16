@@ -41,7 +41,8 @@ export function buildRules(raw) {
       polarity: slot.polarity,
       action: slot.action,
       surcharge: slot.action === 'surcharge'
-        ? slot.amount.map(a => ({ raw: a.raw, value: a.value, unit: a.unit, per: a.per }))
+        ? slot.amount.map(a => ({ raw: a.raw, value: a.value, unit: a.unit, per: a.per,
+          feeName: a.feeName || '' }))
         : [],
       evidence: slot.evidence,
       confidence: slot.confidence,
@@ -111,6 +112,7 @@ export function evaluate(rule, context = {}) {
     result.surcharge = rule.surcharge.map(s => s.raw);
     result.surchargeItems = rule.surcharge.map(s => ({
       raw: s.raw,
+      feeName: s.feeName || '',
       type: rule.condition.type,
       label: rule.condition.label || '',
       cargo: rule.condition.cargo || '',

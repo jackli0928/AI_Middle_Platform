@@ -65,7 +65,8 @@ const golden = [
         want: { surcharge: [] } },
       { name: '带电到YYZ-货型费加目的地费', ctx: { cargos: ['带电'], transit: ['ORD'], destination: 'YYZ' },
         want: { typeMap: { '610元/票': 'cargo', '150/BL': 'scope' },
-          labelHas: { '150/BL': '目的地' } } },
+          labelHas: { '150/BL': '目的地' },
+          feeNames: { '610元/票': '检查费用', '150/BL': '文件费' } } },
       { name: '电子烟经ORD-排除且保留目的地费', ctx: { cargos: ['电子烟'], transit: ['ORD'], destination: 'YYZ' },
         want: { exclude: true, surcharge: ['150/BL'] } },
     ],
@@ -131,6 +132,12 @@ for (const g of golden) {
         assert.ok(item && item.label.includes(fragment),
           `${g.id}/${c.name}: ${amount} label contains ${fragment}`);
       }
+    if (c.want.feeNames)
+      for (const [amount, feeName] of Object.entries(c.want.feeNames)) {
+        const item = outcome.surchargeItems.find(i => i.raw === amount);
+        assert.equal(item?.feeName, feeName,
+          `${g.id}/${c.name}: ${amount} fee name is ${feeName}`);
+      }
   }
 }
 
@@ -177,6 +184,7 @@ const yyzQuotes = [{ company_code: 'CZ', line: 'SZX-ORD-YYZ', price: '60.00', pr
   weight_grade: '+500', tran_remarks: yyzNote }];
 child.stdin.write(call('yyz-general', '普货', 'SZX-YYZ货物到YYZ', yyzQuotes, 'YYZ'));
 child.stdin.write(call('yyz-ams', '普货', 'SZX-AMS货物到AMS', yyzQuotes, 'AMS'));
+child.stdin.write(call('yyz-charged', '带电', 'SZX-YYZ带电货物到YYZ', yyzQuotes, 'YYZ'));
 child.stdin.end();
 const exitCode = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
 assert.equal(exitCode, 0);
@@ -209,15 +217,15 @@ assert.ok(!lithiumReply.includes('若要从A地'),
 // scene; the two Swissport fees are never presented as a 带电 surcharge.
 const mixedBatteryReply = data('mixed-battery').customerReply || '';
 const mixedGeneralReply = data('mixed-general').customerReply || '';
-assert.ok(mixedBatteryReply.includes('带电加收 610元/票'),
-  'mixed note: cargo fee shown as 带电加收');
-assert.ok(mixedBatteryReply.includes('Swissport条件') && mixedBatteryReply.includes('422元/文件')
+assert.ok(mixedBatteryReply.includes('带电加收 检查费用610元/票'),
+  'mixed note: cargo fee shown with its fee name under 带电加收');
+assert.ok(mixedBatteryReply.includes('Swissport条件') && mixedBatteryReply.includes('文件费422元/文件')
   && mixedBatteryReply.includes('1.013元/公斤'),
-  'mixed note: route fees shown with Swissport condition label');
-assert.ok(!mixedBatteryReply.includes('带电加收 610元/票、422元/文件'),
+  'mixed note: route fees shown with Swissport label and fee name');
+assert.ok(!mixedBatteryReply.includes('带电加收 检查费用610元/票、文件费422元/文件'),
   'mixed note: route fees not merged into cargo surcharge');
-assert.ok(mixedGeneralReply.includes('Swissport条件') && mixedGeneralReply.includes('422元/文件'),
-  'mixed note: general inquiry keeps route-conditioned fees');
+assert.ok(mixedGeneralReply.includes('Swissport条件') && mixedGeneralReply.includes('文件费422元/文件'),
+  'mixed note: general inquiry keeps route-conditioned fees with fee name');
 assert.ok(!mixedGeneralReply.includes('610元/票') && !mixedGeneralReply.includes('带电加收'),
   'mixed note: general inquiry does not show cargo surcharge');
 
@@ -228,11 +236,18 @@ const yyzGeneralReply = data('yyz-general').customerReply || '';
 const yyzAmsReply = data('yyz-ams').customerReply || '';
 assert.ok(yyzGeneralReply.includes('150/BL') && yyzGeneralReply.includes('目的地'),
   'YYZ inquiry shows destination-conditioned 150/BL fee');
+// Fee name is shown together with the amount, not a bare number.
+assert.ok(yyzGeneralReply.includes('文件费150/BL'),
+  'YYZ general inquiry shows the fee name 文件费 with 150/BL');
 assert.ok(!yyzGeneralReply.includes('610元/票'),
   'YYZ general inquiry does not show the cargo surcharge');
 assert.ok(!yyzGeneralReply.includes('null'),
   'YYZ note never leaks literal null');
 assert.ok(!yyzAmsReply.includes('150/BL'),
   'AMS inquiry suppresses the Canada-destination fee');
+// Cargo fee name ("检查费用") is also carried through into the display.
+const yyzCargo = JSON.parse(replies.find(r => r.id === 'yyz-charged').result.content[0].text).customerReply || '';
+assert.ok(yyzCargo.includes('检查费用610元/票'),
+  'YYZ charged inquiry shows the cargo fee name with its amount');
 
 console.log('Transfer rules: golden cases, purity, scope/cargo/destination gating, numbered-clause isolation, MCP exclusion and display gating passed.');
